@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rui Desktop</title>
+  <style>
+    :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2ea043; --blue:#2f81f7; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); display:flex; height:100vh; overflow:hidden; }
+    aside { width:220px; background:var(--panel); border-right:1px solid var(--border); padding:16px; display:flex; flex-direction:column; gap:8px; }
+    .brand { font-size:18px; font-weight:700; margin-bottom:12px; display:flex; align-items:center; gap:8px; }
+    .dot { width:10px; height:10px; border-radius:50%; background:var(--accent); }
+    nav button { width:100%; text-align:left; padding:10px 12px; background:transparent; color:var(--text); border:1px solid transparent; border-radius:8px; cursor:pointer; font-size:14px; }
+    nav button.active, nav button:hover { background:#21262d; border-color:var(--border); }
+    .spacer { flex:1; }
+    .sys { font-size:12px; color:var(--muted); border-top:1px solid var(--border); padding-top:10px; }
+    main { flex:1; padding:24px; overflow-y:auto; }
+    .tab { display:none; max-width:780px; }
+    .tab.active { display:block; }
+    h2 { margin-top:0; font-size:20px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:14px; }
+    label { display:block; font-size:13px; color:var(--muted); margin-bottom:6px; }
+    input { width:100%; padding:9px 11px; border-radius:6px; border:1px solid var(--border); background:#0d1117; color:var(--text); margin-bottom:12px; }
+    button.primary { background:var(--blue); color:#fff; border:none; padding:9px 16px; border-radius:6px; cursor:pointer; font-weight:600; }
+    .status { margin-top:10px; font-size:13px; color:var(--muted); }
+    .ok { color:#3fb950; }
+    .err { color:#f85149; }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand"><span class="dot"></span>Rui Desktop</div>
+    <nav>
+      <button class="active" onclick="openTab('chat', this)">Чат</button>
+      <button onclick="openTab('agent', this)">Агент и Задачи</button>
+      <button onclick="openTab('api', this)">API и Роутинг</button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="sys" id="sys-info">Загрузка Rust-ядра...</div>
+  </aside>
+  <main>
+    <section id="tab-chat" class="tab active">
+      <h2>Rui Чат</h2>
+      <div class="card">
+        <p style="margin:0;color:var(--muted)">Базовый каркас Rui Desktop v0.1 запущен на Rust + Tauri v2. При закрытии окна приложение сворачивается в системный трей, не мешая играм.</p>
+      </div>
+    </section>
+
+    <section id="tab-agent" class="tab">
+      <h2>Агент и фоновые задачи</h2>
+      <div class="card row">
+        <div>
+          <strong>Игровой / Тихий режим</strong>
+          <div style="font-size:13px;color:var(--muted)">Только фоновые инструменты (HTTP, файлы, API), без перехвата экрана</div>
+        </div>
+        <input type="checkbox" id="quiet-mode" checked style="width:20px;height:20px;margin:0" />
+      </div>
+      <div class="card">
+        <strong>SportsAI — вторничный отчёт</strong>
+        <div style="font-size:13px;color:var(--muted);margin-top:4px">Статус: готов к подключению на следующем шаге (сбор JSON → проверка стоп-слов → Telegram + черновик Sports.ru).</div>
+      </div>
+    </section>
+
+    <section id="tab-api" class="tab">
+      <h2>API и Роутинг моделей</h2>
+      <div class="card">
+        <label>OpenAI-совместимый URL (наш veiro-server или внешний OpenRouter / Gemini / OpenAI)</label>
+        <input id="api-url" value="http://192.168.1.193:8081/v1" />
+        <label>API-ключ (необязательно для локального сервера)</label>
+        <input id="api-key" type="password" placeholder="sk-..." />
+        <button class="primary" onclick="checkApi()">Проверить подключение</button>
+        <div id="api-status" class="status"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function openTab(id, btn) {
+      document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
+      document.querySelectorAll('nav button').forEach(el => el.classList.remove('active'));
+      document.getElementById('tab-' + id).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    async function init() {
+      try {
+        const info = await window.__TAURI__.core.invoke('get_system_info');
+        document.getElementById('sys-info').textContent = `v${info.version} · ${info.os} (${info.arch})`;
+      } catch (e) {
+        document.getElementById('sys-info').textContent = 'Режим предпросмотра';
+      }
+    }
+
+    async function checkApi() {
+      const el = document.getElementById('api-status');
+      el.className = 'status';
+      el.textContent = 'Проверяю...';
+      try {
+        const res = await window.__TAURI__.core.invoke('test_api_endpoint', {
+          baseUrl: document.getElementById('api-url').value,
+          apiKey: document.getElementById('api-key').value
+        });
+        el.className = 'status ' + (res.ok ? 'ok' : 'err');
+        el.textContent = res.message;
+      } catch (e) {
+        el.className = 'status err';
+        el.textContent = 'Ошибка: ' + e;
+      }
+    }
+    init();
+  </script>
+</body>
+</html>
