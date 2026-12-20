@@ -804,24 +804,19 @@ async fn check_proxy_ip(proxy_url: String) -> ProxyCheck {
 }
 
 #[tauri::command]
-async fn open_rui_web_window(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("Адрес должен начинаться с https:// или http://".to_string());
+async fn check_server_health(url: String) -> bool {
+    let base = url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return false;
     }
-    if let Some(existing) = app.get_webview_window("rui-web") {
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(());
+    let client = match build_http_client(4, None) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    match client.get(format!("{}/api/v2/ping", base)).send().await {
+        Ok(r) => r.status().is_success(),
+        Err(_) => false,
     }
-    let parsed = tauri::Url::parse(trimmed).map_err(|e| format!("Некорректный URL: {}", e))?;
-    tauri::WebviewWindowBuilder::new(&app, "rui-web", tauri::WebviewUrl::External(parsed))
-        .title("Rui AI — Чат и Настройки")
-        .inner_size(1240.0, 840.0)
-        .min_inner_size(420.0, 600.0)
-        .build()
-        .map_err(|e| format!("Не удалось открыть окно: {}", e))?;
-    Ok(())
 }
 
 #[tauri::command]
@@ -938,7 +933,7 @@ pub fn run() {
             stop_current_run,
             run_scenario_now,
             check_proxy_ip,
-            open_rui_web_window,
+            check_server_health,
             check_updates,
             open_external_url
         ])
@@ -949,25 +944,18 @@ pub fn run() {
             start_scheduler(app_state);
 
             let open_i = MenuItem::with_id(app, "open", "Открыть Rui Desktop", true, None::<&str>)?;
-            let web_i = MenuItem::with_id(app, "web", "Открыть чат Rui", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &web_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&open_i, &quit_i])?;
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Rui Desktop v0.3 — Агент готов")
+                .tooltip("Rui Desktop — Готов")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
-                    }
-                    "web" => {
-                        let handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = open_rui_web_window(handle, "https://disquisitive.duckdns.org:48721".to_string()).await;
-                        });
                     }
                     "quit" => app.exit(0),
                     _ => {}

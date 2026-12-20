@@ -3,400 +3,57 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Rui Desktop</title>
+  <title>Rui</title>
   <style>
-    :root { --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2ea043; --blue:#2f81f7; --danger:#f85149; --warn:#d29922; }
+    :root { --bg:#131314; --panel:#1e1f20; --border:#3c4043; --text:#e3e3e3; --muted:#9aa0a6; --blue:#2f81f7; }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
-    body { margin:0; background:var(--bg); color:var(--text); display:flex; height:100vh; overflow:hidden; }
-    aside { width:240px; min-width:200px; background:var(--panel); border-right:1px solid var(--border); padding:14px; display:flex; flex-direction:column; gap:8px; }
-    .brand { font-size:17px; font-weight:700; display:flex; align-items:center; gap:8px; padding:2px 4px 8px; }
-    .dot { width:10px; height:10px; border-radius:50%; background:var(--accent); flex-shrink:0; }
-    nav { display:flex; flex-direction:column; gap:4px; }
-    nav button, .web-btn { width:100%; text-align:left; padding:9px 11px; background:transparent; color:var(--text); border:1px solid transparent; border-radius:8px; cursor:pointer; font-size:13.5px; }
-    nav button.active, nav button:hover { background:#21262d; border-color:var(--border); }
-    .web-btn { background:#1f6feb22; border:1px solid #388bfd55; color:#79c0ff; font-weight:600; margin-top:4px; }
-    .web-btn:hover { background:#1f6feb38; }
-    .spacer { flex:1; }
-    .footer { border-top:1px solid var(--border); padding-top:10px; display:flex; flex-direction:column; gap:6px; }
-    .sys { font-size:11.5px; color:var(--muted); }
-    .btn { padding:8px 13px; border-radius:7px; border:1px solid var(--border); background:#21262d; color:var(--text); cursor:pointer; font-size:13px; }
-    .btn:hover { border-color:#58a6ff; }
-    .btn:disabled { opacity:.5; cursor:not-allowed; }
-    .btn.primary { background:var(--blue); border-color:var(--blue); color:#fff; font-weight:600; }
-    .btn.ok { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
-    .btn.danger { background:#f8514922; border-color:#f8514966; color:#ff7b72; }
-    .upd-msg { font-size:11.5px; color:var(--muted); line-height:1.35; }
-
-    main { flex:1; overflow-y:auto; padding:22px; min-width:0; }
-    .tab { display:none; max-width:900px; }
-    .tab.active { display:block; }
-    h2 { margin:0 0 14px; font-size:19px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
-    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:15px; margin-bottom:14px; }
-    .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-    @media (max-width: 780px) { .grid2 { grid-template-columns:1fr; } aside { width:190px; } }
-    label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
-    input, select, textarea { width:100%; padding:8px 10px; border-radius:7px; border:1px solid var(--border); background:#0d1117; color:var(--text); font-size:13px; margin-bottom:10px; }
-    textarea { min-height:86px; resize:vertical; }
-    .row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
-    .badge { display:inline-block; padding:2px 8px; border-radius:12px; font-size:11.5px; font-weight:600; }
-    .b-ok { background:#2ea04326; color:#3fb950; }
-    .b-warn { background:#d2992226; color:#e3b341; }
-    .b-err { background:#f8514926; color:#f85149; }
-    .step { padding:8px 10px; border-left:3px solid var(--border); background:#0d1117; border-radius:0 6px 6px 0; margin:6px 0; font-size:12.5px; }
-    .step.ok { border-color:var(--accent); }
-    .step.warn { border-color:var(--warn); }
-    .step.error { border-color:var(--danger); }
-    pre.preview { white-space:pre-wrap; background:#0d1117; border:1px solid var(--border); padding:12px; border-radius:8px; font-family:inherit; font-size:13px; margin:8px 0 0; }
-    .muted { color:var(--muted); font-size:12.5px; }
+    body { margin:0; background:var(--bg); color:var(--text); height:100vh; display:flex; align-items:center; justify-content:center; }
+    .box { width:min(420px, 90vw); background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:24px; text-align:center; }
+    h2 { margin:0 0 8px; font-size:20px; }
+    .muted { color:var(--muted); font-size:13.5px; line-height:1.45; }
+    .spin { width:26px; height:26px; border:3px solid var(--border); border-top-color:var(--blue); border-radius:50%; margin:16px auto; animation:s .8s linear infinite; }
+    @keyframes s { to { transform:rotate(360deg); } }
+    input { width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); margin:12px 0 10px; font-size:13.5px; }
+    button { padding:9px 16px; border-radius:8px; border:none; background:var(--blue); color:#fff; font-weight:600; cursor:pointer; font-size:13.5px; }
+    .hidden { display:none; }
   </style>
 </head>
 <body>
-  <aside>
-    <div class="brand"><span class="dot"></span>Rui Desktop</div>
-    <button class="web-btn" onclick="openRuiWeb()">↗ Открыть чат Rui</button>
-    <nav>
-      <button class="active" onclick="openTab('scenarios', this)">Сценарии агента</button>
-      <button onclick="openTab('reports', this)">Отчёты и логи</button>
-      <button onclick="openTab('settings', this)">Настройки ПК</button>
-    </nav>
-    <div class="spacer"></div>
-    <div class="footer">
-      <button class="btn" id="upd-btn" onclick="checkUpdates()">Проверить обновления</button>
-      <div class="upd-msg" id="upd-msg"></div>
-      <button class="btn ok" id="upd-dl" style="display:none" onclick="downloadUpdate()">Скачать новую версию</button>
-      <div class="sys" id="sys-info">Загрузка Rust-ядра…</div>
+  <div class="box">
+    <h2>Rui</h2>
+    <div id="loading">
+      <div class="spin"></div>
+      <div class="muted" id="st">Подключаюсь к серверу Rui…</div>
     </div>
-  </aside>
-
-  <main>
-    <section id="tab-scenarios" class="tab active">
-      <h2>
-        <span>Конструктор сценариев</span>
-        <div style="display:flex;gap:8px">
-          <button class="btn danger" id="stop-btn" style="display:none" onclick="stopRun()">■ Стоп</button>
-          <button class="btn primary" onclick="newScenario()">+ Новый сценарий</button>
-        </div>
-      </h2>
-      <div id="sc-list"></div>
-      <div id="sc-editor" class="card" style="display:none">
-        <div class="row" style="margin-bottom:10px">
-          <strong id="ed-title">Редактирование сценария</strong>
-          <button class="btn" onclick="closeEditor()">Закрыть</button>
-        </div>
-        <div class="grid2">
-          <div><label>Название сценария</label><input id="f-name"></div>
-          <div><label>Включён по расписанию</label>
-            <select id="f-enabled"><option value="false">Выключен (только вручную)</option><option value="true">Включён автоматически</option></select>
-          </div>
-        </div>
-        <div class="grid2">
-          <div><label>День (МСК, UTC+3)</label>
-            <select id="f-day">
-              <option value="tue">Каждый вторник</option>
-              <option value="mon">Каждый понедельник</option>
-              <option value="wed">Каждую среду</option>
-              <option value="thu">Каждый четверг</option>
-              <option value="fri">Каждую пятницу</option>
-              <option value="sat">Каждую субботу</option>
-              <option value="sun">Каждое воскресенье</option>
-              <option value="daily">Ежедневно</option>
-              <option value="manual">Только вручную</option>
-            </select>
-          </div>
-          <div><label>Время (МСК, ЧЧ:ММ)</label><input id="f-time" placeholder="12:00"></div>
-        </div>
-        <div class="grid2">
-          <div><label>Режим смелости при ошибках</label>
-            <select id="f-boldness">
-              <option value="cautious">Осторожный (1 ошибка → сразу алерт)</option>
-              <option value="persistent">Настойчивый (повторы + авто-исправление стоп-слов)</option>
-              <option value="relentless">До победного (макс. повторы, жёсткий стоп-фильтр)</option>
-            </select>
-          </div>
-          <div><label>Декомпозиция (Plan-and-Execute)</label>
-            <select id="f-decomp"><option value="true">Включена (сначала план, потом выполнение)</option><option value="false">Выключена (в 1 шаг)</option></select>
-          </div>
-        </div>
-        <label>Прокси для этой задачи (не мешает играм/ПК, например socks5://127.0.0.1:10808 или пусто)</label>
-        <div style="display:flex;gap:8px;align-items:flex-start">
-          <input id="f-proxy" placeholder="http://... или socks5://...">
-          <button class="btn" id="btn-ip" style="white-space:nowrap" onclick="testProxy()">Проверить IP</button>
-        </div>
-        <div id="ip-res" class="muted" style="margin:-4px 0 10px"></div>
-
-        <label>Источник данных (URL JSON/текста — подставится вместо {{data}})</label>
-        <input id="f-data-url" placeholder="http://192.168.1.193:8095/api/live-wave">
-
-        <div class="grid2">
-          <div><label>URL OpenAI-совместимого API (OpenRouter / Gemini / OpenAI)</label><input id="f-ai-url" placeholder="https://openrouter.ai/api/v1"></div>
-          <div><label>Модель</label><input id="f-ai-model" placeholder="google/gemini-2.5-flash"></div>
-        </div>
-        <label>API-ключ (хранится локально на этом ПК)</label>
-        <input id="f-ai-key" type="password" placeholder="sk-...">
-
-        <label>Задача (промпт для ИИ; используйте {{data}} для вставки данных)</label>
-        <textarea id="f-prompt"></textarea>
-
-        <label>Стоп-слова через запятую (Compliance Gate)</label>
-        <input id="f-stop">
-
-        <div class="grid2">
-          <div><label>Telegram Bot Token (для автопоста и алертов)</label><input id="f-tg-tok" type="password" placeholder="123456:ABC..."></div>
-          <div><label>Telegram-канал (автопост, например @Sports_Ai_blog)</label><input id="f-tg-chan"></div>
-        </div>
-        <label>Ваш личный Telegram Chat ID (черновики Sports.ru + мгновенные алерты, если агент опустил руки)</label>
-        <input id="f-tg-admin" placeholder="123456789">
-
-        <div class="row" style="margin-top:8px">
-          <button class="btn primary" onclick="saveEditor()">Сохранить сценарий</button>
-          <span id="ed-msg" class="muted"></span>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-reports" class="tab">
-      <h2>
-        <span>Отчёты агента (что думал и что сделал)</span>
-        <button class="btn" onclick="loadRuns()">Обновить</button>
-      </h2>
-      <div id="runs-list"></div>
-    </section>
-
-    <section id="tab-settings" class="tab">
-      <h2>Настройки Rui Desktop</h2>
-      <div class="card row">
-        <div>
-          <strong>Игровой / Тихий режим</strong>
-          <div class="muted">Только фоновые инструменты (HTTP, файлы, API), без перехвата экрана</div>
-        </div>
-        <input type="checkbox" id="quiet-chk" checked style="width:20px;height:20px;margin:0" onchange="toggleQuiet()">
-      </div>
-      <div class="card">
-        <label>Адрес боевого сайта Rui AI (для кнопки «↗ Открыть чат Rui»)</label>
-        <input id="web-url" value="https://disquisitive.duckdns.org:48721">
-        <button class="btn primary" onclick="saveWebUrl()">Сохранить адрес</button>
-        <span id="web-msg" class="muted" style="margin-left:10px"></span>
-      </div>
-    </section>
-  </main>
-
+    <div id="offline" class="hidden">
+      <div class="muted">Не удалось подключиться к серверу. Проверьте интернет или адрес ниже:</div>
+      <input id="url-in" value="https://disquisitive.duckdns.org:48721" />
+      <button onclick="retry()">Повторить</button>
+    </div>
+  </div>
   <script>
-    const esc = (s) => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    const DAY_LBL = { mon:'Пн', tue:'Вт', wed:'Ср', thu:'Чт', fri:'Пт', sat:'Сб', sun:'Вс', daily:'Ежедневно', manual:'Вручную' };
-    let scenarios = [];
-    let editingId = null;
-    let latestDl = '';
-
-    function openTab(id, btn) {
-      document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
-      document.querySelectorAll('nav button').forEach(x => x.classList.remove('active'));
-      document.getElementById('tab-' + id).classList.add('active');
-      if (btn) btn.classList.add('active');
-      if (id === 'reports') loadRuns();
-    }
-
-    async function loadScenarios() {
-      scenarios = await window.__TAURI__.core.invoke('list_scenarios');
-      const box = document.getElementById('sc-list');
-      if (!scenarios.length) {
-        box.innerHTML = '<div class="card muted">Сценариев пока нет. Нажмите «+ Новый сценарий».</div>';
-        return;
-      }
-      box.innerHTML = scenarios.map(s => `
-        <div class="card">
-          <div class="row">
-            <div>
-              <strong>${esc(s.name)}</strong>
-              <span class="badge ${s.enabled ? 'b-ok' : 'b-warn'}" style="margin-left:6px">${s.enabled ? 'Активен' : 'Выключен'}</span>
-              <div class="muted" style="margin-top:4px">${DAY_LBL[s.schedule_day] || s.schedule_day} · ${esc(s.schedule_time)} МСК · Режим: ${esc(s.boldness)} ${s.decompose_plan ? '· Plan-and-Execute' : ''}</div>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button class="btn ok" onclick="runNow('${esc(s.id)}', true)">Тест (без поста)</button>
-              <button class="btn primary" onclick="runNow('${esc(s.id)}', false)">Запустить</button>
-              <button class="btn" onclick="editScenario('${esc(s.id)}')">Изменить</button>
-              <button class="btn danger" onclick="delScenario('${esc(s.id)}')">Удалить</button>
-            </div>
-          </div>
-        </div>`).join('');
-    }
-
-    function newScenario() {
-      editingId = 'sc_' + Date.now();
-      fillEditor({
-        id: editingId, name: 'Новый сценарий', enabled: false, schedule_day: 'tue', schedule_time: '12:00',
-        proxy_url: '', data_url: '', ai_base_url: '', ai_api_key: '', ai_model: '',
-        prompt_template: 'Сделай краткую сводку по данным:\n{{data}}', stop_words: '',
-        boldness: 'persistent', decompose_plan: true, tg_bot_token: '', tg_channel_id: '', tg_admin_chat_id: '', last_run_key: ''
-      });
-    }
-
-    function editScenario(id) {
-      const s = scenarios.find(x => x.id === id);
-      if (!s) return;
-      editingId = id;
-      fillEditor(s);
-    }
-
-    function fillEditor(s) {
-      document.getElementById('sc-editor').style.display = 'block';
-      document.getElementById('ed-title').textContent = 'Сценарий: ' + s.name;
-      document.getElementById('f-name').value = s.name;
-      document.getElementById('f-enabled').value = String(!!s.enabled);
-      document.getElementById('f-day').value = s.schedule_day || 'tue';
-      document.getElementById('f-time').value = s.schedule_time || '12:00';
-      document.getElementById('f-boldness').value = s.boldness || 'persistent';
-      document.getElementById('f-decomp').value = String(!!s.decompose_plan);
-      document.getElementById('f-proxy').value = s.proxy_url || '';
-      document.getElementById('f-data-url').value = s.data_url || '';
-      document.getElementById('f-ai-url').value = s.ai_base_url || '';
-      document.getElementById('f-ai-model').value = s.ai_model || '';
-      document.getElementById('f-ai-key').value = s.ai_api_key || '';
-      document.getElementById('f-prompt').value = s.prompt_template || '';
-      document.getElementById('f-stop').value = s.stop_words || '';
-      document.getElementById('f-tg-tok').value = s.tg_bot_token || '';
-      document.getElementById('f-tg-chan').value = s.tg_channel_id || '';
-      document.getElementById('f-tg-admin').value = s.tg_admin_chat_id || '';
-      document.getElementById('ed-msg').textContent = '';
-      document.getElementById('sc-editor').scrollIntoView({ behavior: 'smooth' });
-    }
-
-    function closeEditor() { document.getElementById('sc-editor').style.display = 'none'; }
-
-    async function saveEditor() {
-      const old = scenarios.find(x => x.id === editingId);
-      const sc = {
-        id: editingId,
-        name: document.getElementById('f-name').value.trim() || 'Без названия',
-        enabled: document.getElementById('f-enabled').value === 'true',
-        schedule_day: document.getElementById('f-day').value,
-        schedule_time: document.getElementById('f-time').value.trim() || '12:00',
-        proxy_url: document.getElementById('f-proxy').value.trim(),
-        data_url: document.getElementById('f-data-url').value.trim(),
-        ai_base_url: document.getElementById('f-ai-url').value.trim(),
-        ai_api_key: document.getElementById('f-ai-key').value.trim(),
-        ai_model: document.getElementById('f-ai-model').value.trim(),
-        prompt_template: document.getElementById('f-prompt').value,
-        stop_words: document.getElementById('f-stop').value,
-        boldness: document.getElementById('f-boldness').value,
-        decompose_plan: document.getElementById('f-decomp').value === 'true',
-        tg_bot_token: document.getElementById('f-tg-tok').value.trim(),
-        tg_channel_id: document.getElementById('f-tg-chan').value.trim(),
-        tg_admin_chat_id: document.getElementById('f-tg-admin').value.trim(),
-        last_run_key: old ? old.last_run_key : ''
-      };
-      await window.__TAURI__.core.invoke('save_scenario', { scenario: sc });
-      document.getElementById('ed-msg').textContent = 'Сохранено';
-      await loadScenarios();
-    }
-
-    async function delScenario(id) {
-      if (!confirm('Удалить этот сценарий?')) return;
-      await window.__TAURI__.core.invoke('delete_scenario', { id });
-      closeEditor();
-      await loadScenarios();
-    }
-
-    async function runNow(id, dryRun) {
-      const stopBtn = document.getElementById('stop-btn');
-      stopBtn.style.display = 'inline-block';
+    const DEFAULT_URL = "https://disquisitive.duckdns.org:48721";
+    async function boot() {
+      const url = (localStorage.getItem("rui_server_url") || DEFAULT_URL).trim().replace(/\/+$/, "");
+      document.getElementById("url-in").value = url;
+      document.getElementById("loading").classList.remove("hidden");
+      document.getElementById("offline").classList.add("hidden");
       try {
-        await window.__TAURI__.core.invoke('run_scenario_now', { id, dryRun });
-        openTab('reports', document.querySelectorAll('nav button')[1]);
-        await loadRuns();
-      } catch (e) {
-        alert('Ошибка запуска: ' + e);
-      } finally {
-        stopBtn.style.display = 'none';
-      }
+        const ok = await window.__TAURI__.core.invoke("check_server_health", { url });
+        if (ok) {
+          window.location.replace(url);
+          return;
+        }
+      } catch (_) {}
+      document.getElementById("loading").classList.add("hidden");
+      document.getElementById("offline").classList.remove("hidden");
     }
-
-    async function stopRun() {
-      await window.__TAURI__.core.invoke('stop_current_run');
+    function retry() {
+      const v = document.getElementById("url-in").value.trim();
+      if (v) localStorage.setItem("rui_server_url", v);
+      boot();
     }
-
-    async function testProxy() {
-      const btn = document.getElementById('btn-ip');
-      const resEl = document.getElementById('ip-res');
-      btn.disabled = true;
-      resEl.textContent = 'Проверяю IP…';
-      try {
-        const r = await window.__TAURI__.core.invoke('check_proxy_ip', { proxyUrl: document.getElementById('f-proxy').value });
-        resEl.style.color = r.ok ? '#3fb950' : '#f85149';
-        resEl.textContent = r.message;
-      } catch (e) { resEl.style.color = '#f85149'; resEl.textContent = String(e); }
-      finally { btn.disabled = false; }
-    }
-
-    async function loadRuns() {
-      const runs = await window.__TAURI__.core.invoke('list_runs');
-      const box = document.getElementById('runs-list');
-      if (!runs.length) {
-        box.innerHTML = '<div class="card muted">Запусков пока не было. Нажмите «Тест (без поста)» у любого сценария.</div>';
-        return;
-      }
-      box.innerHTML = runs.map(r => {
-        const bCls = r.status === 'success' || r.status === 'dry_run_ok' ? 'b-ok' : (r.status === 'stopped' ? 'b-warn' : 'b-err');
-        const stepsHtml = (r.steps || []).map(st => `
-          <div class="step ${esc(st.status)}">
-            <b>${esc(st.time)} · ${esc(st.title)}</b><br>
-            <span class="muted">Думал:</span> ${esc(st.thought)}<br>
-            <span class="muted">Сделал:</span> ${esc(st.action)}
-          </div>`).join('');
-        return `<div class="card">
-          <div class="row">
-            <strong>${esc(r.scenario_name)}</strong>
-            <span class="badge ${bCls}">${esc(r.summary)}</span>
-          </div>
-          <div class="muted" style="margin:4px 0 8px">${esc(r.started_at)} · ${(r.duration_ms / 1000).toFixed(1)} сек</div>
-          ${stepsHtml}
-          ${r.output_preview ? `<div class="muted" style="margin-top:8px"><b>Результат / предпросмотр:</b></div><pre class="preview">${esc(r.output_preview)}</pre>` : ''}
-        </div>`;
-      }).join('');
-    }
-
-    function saveWebUrl() {
-      localStorage.setItem('rui_web_url', document.getElementById('web-url').value.trim());
-      document.getElementById('web-msg').textContent = 'Сохранено';
-    }
-
-    async function openRuiWeb() {
-      const url = localStorage.getItem('rui_web_url') || 'https://disquisitive.duckdns.org:48721';
-      try { await window.__TAURI__.core.invoke('open_rui_web_window', { url }); }
-      catch (e) { alert('Не удалось открыть сайт: ' + e); }
-    }
-
-    async function toggleQuiet() {
-      await window.__TAURI__.core.invoke('set_quiet_mode', { enabled: document.getElementById('quiet-chk').checked });
-    }
-
-    async function checkUpdates() {
-      const btn = document.getElementById('upd-btn');
-      const msg = document.getElementById('upd-msg');
-      const dl = document.getElementById('upd-dl');
-      btn.disabled = true; dl.style.display = 'none'; msg.textContent = 'Проверяю…';
-      try {
-        const res = await window.__TAURI__.core.invoke('check_updates');
-        msg.textContent = res.message;
-        if (res.ok && res.has_update && res.download_url) { latestDl = res.download_url; dl.style.display = 'block'; }
-      } catch (e) { msg.textContent = 'Ошибка: ' + e; }
-      finally { btn.disabled = false; }
-    }
-
-    async function downloadUpdate() {
-      if (latestDl) await window.__TAURI__.core.invoke('open_external_url', { url: latestDl });
-    }
-
-    async function init() {
-      document.getElementById('web-url').value = localStorage.getItem('rui_web_url') || 'https://disquisitive.duckdns.org:48721';
-      try {
-        const info = await window.__TAURI__.core.invoke('get_system_info');
-        document.getElementById('sys-info').textContent = `v${info.version} · ${info.os} (${info.arch})`;
-        await loadScenarios();
-      } catch (e) {
-        document.getElementById('sys-info').textContent = 'Ошибка инициализации: ' + e;
-      }
-    }
-    init();
+    boot();
   </script>
 </body>
 </html>

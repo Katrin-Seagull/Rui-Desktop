@@ -1,6 +1,6 @@
 [package]
 name = "rui-desktop"
-version = "0.3.0"
+version = "0.4.0"
 description = "Rui AI Desktop & Agent Harness"
 authors = ["Rui Project"]
 edition = "2021"
