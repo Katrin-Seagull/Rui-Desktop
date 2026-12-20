@@ -5,108 +5,417 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Rui Desktop</title>
   <style>
-    :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2ea043; --blue:#2f81f7; }
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+    :root { --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2ea043; --blue:#2f81f7; --danger:#f85149; }
+    * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
     body { margin:0; background:var(--bg); color:var(--text); display:flex; height:100vh; overflow:hidden; }
-    aside { width:220px; background:var(--panel); border-right:1px solid var(--border); padding:16px; display:flex; flex-direction:column; gap:8px; }
-    .brand { font-size:18px; font-weight:700; margin-bottom:12px; display:flex; align-items:center; gap:8px; }
-    .dot { width:10px; height:10px; border-radius:50%; background:var(--accent); }
-    nav button { width:100%; text-align:left; padding:10px 12px; background:transparent; color:var(--text); border:1px solid transparent; border-radius:8px; cursor:pointer; font-size:14px; }
+    aside { width:245px; min-width:210px; background:var(--panel); border-right:1px solid var(--border); padding:14px; display:flex; flex-direction:column; gap:8px; }
+    .brand { font-size:17px; font-weight:700; display:flex; align-items:center; gap:8px; padding:2px 4px 8px; }
+    .dot { width:10px; height:10px; border-radius:50%; background:var(--accent); flex-shrink:0; }
+    nav { display:flex; flex-direction:column; gap:4px; }
+    nav button, .web-btn { width:100%; text-align:left; padding:9px 11px; background:transparent; color:var(--text); border:1px solid transparent; border-radius:8px; cursor:pointer; font-size:13.5px; }
     nav button.active, nav button:hover { background:#21262d; border-color:var(--border); }
-    .spacer { flex:1; }
-    .sys { font-size:12px; color:var(--muted); border-top:1px solid var(--border); padding-top:10px; }
-    main { flex:1; padding:24px; overflow-y:auto; }
-    .tab { display:none; max-width:780px; }
-    .tab.active { display:block; }
-    h2 { margin-top:0; font-size:20px; }
+    .web-btn { background:#1f6feb22; border:1px solid #388bfd55; color:#79c0ff; font-weight:600; margin-top:4px; }
+    .web-btn:hover { background:#1f6feb38; }
+    .chat-list-hdr { display:flex; justify-content:space-between; align-items:center; margin-top:10px; font-size:12px; color:var(--muted); padding:0 4px; }
+    .chat-list-hdr button { background:#21262d; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:2px 8px; cursor:pointer; font-size:12px; }
+    .chat-list { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:4px; margin-top:4px; }
+    .chat-item { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:7px 9px; border-radius:7px; cursor:pointer; font-size:13px; color:var(--muted); border:1px solid transparent; }
+    .chat-item:hover { background:#21262d; color:var(--text); }
+    .chat-item.active { background:#21262d; border-color:var(--border); color:var(--text); }
+    .chat-item span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+    .chat-del { background:none; border:none; color:var(--muted); cursor:pointer; padding:0 4px; font-size:14px; }
+    .chat-del:hover { color:var(--danger); }
+    .footer { border-top:1px solid var(--border); padding-top:10px; display:flex; flex-direction:column; gap:6px; }
+    .sys { font-size:11.5px; color:var(--muted); }
+    .upd-btn { width:100%; padding:7px 10px; border-radius:7px; border:1px solid var(--border); background:#21262d; color:var(--text); cursor:pointer; font-size:12.5px; }
+    .upd-btn:hover { border-color:#58a6ff; }
+    .upd-btn:disabled { opacity:.55; cursor:not-allowed; }
+    .upd-msg { font-size:11.5px; color:var(--muted); line-height:1.35; }
+    .upd-dl { background:var(--accent); color:#fff; border:none; border-radius:6px; padding:6px 10px; cursor:pointer; font-size:12px; font-weight:600; display:none; }
+
+    main { flex:1; display:flex; flex-direction:column; min-width:0; overflow:hidden; }
+    .tab { display:none; flex:1; flex-direction:column; min-height:0; }
+    .tab.active { display:flex; }
+    .pad-scroll { padding:22px; overflow-y:auto; max-width:820px; width:100%; }
+    h2 { margin:0 0 14px; font-size:19px; }
     .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:14px; }
-    label { display:block; font-size:13px; color:var(--muted); margin-bottom:6px; }
-    input { width:100%; padding:9px 11px; border-radius:6px; border:1px solid var(--border); background:#0d1117; color:var(--text); margin-bottom:12px; }
-    button.primary { background:var(--blue); color:#fff; border:none; padding:9px 16px; border-radius:6px; cursor:pointer; font-weight:600; }
-    .status { margin-top:10px; font-size:13px; color:var(--muted); }
+    label { display:block; font-size:12.5px; color:var(--muted); margin-bottom:5px; }
+    input, select, textarea { width:100%; padding:9px 11px; border-radius:7px; border:1px solid var(--border); background:#0d1117; color:var(--text); font-size:13.5px; }
+    input, select { margin-bottom:11px; }
+    button.primary { background:var(--blue); color:#fff; border:none; padding:9px 15px; border-radius:7px; cursor:pointer; font-weight:600; font-size:13.5px; }
+    button.primary:disabled { opacity:.55; cursor:not-allowed; }
+    .status { margin-top:8px; font-size:13px; color:var(--muted); }
     .ok { color:#3fb950; }
-    .err { color:#f85149; }
+    .err { color:var(--danger); }
     .row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+
+    /* Chat layout */
+    .chat-hdr { padding:12px 18px; border-bottom:1px solid var(--border); background:var(--panel); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+    .modes { display:flex; gap:6px; }
+    .mode-chip { padding:5px 11px; border-radius:16px; border:1px solid var(--border); background:#0d1117; color:var(--muted); cursor:pointer; font-size:12.5px; }
+    .mode-chip.active { background:#1f6feb33; border-color:#388bfd; color:#e6edf3; font-weight:600; }
+    .model-badge { font-size:12px; color:var(--muted); }
+    .messages { flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:12px; }
+    .empty-state { margin:auto; text-align:center; max-width:460px; color:var(--muted); font-size:14px; line-height:1.5; }
+    .msg { max-width:82%; padding:11px 14px; border-radius:12px; line-height:1.5; font-size:14px; white-space:pre-wrap; word-break:break-word; }
+    .msg.user { align-self:flex-end; background:#1f6feb; color:#fff; border-bottom-right-radius:4px; }
+    .msg.assistant { align-self:flex-start; background:var(--panel2); border:1px solid var(--border); border-bottom-left-radius:4px; }
+    .msg.error { align-self:flex-start; background:#f851491a; border:1px solid #f8514966; color:#ff9492; }
+    .msg pre { background:#0d1117; border:1px solid var(--border); padding:10px; border-radius:7px; overflow-x:auto; margin:8px 0; font-family:ui-monospace,Consolas,monospace; font-size:12.5px; }
+    .msg code { background:#0d1117; padding:1px 5px; border-radius:4px; font-family:ui-monospace,Consolas,monospace; font-size:12.5px; }
+    .composer { padding:12px 18px; border-top:1px solid var(--border); background:var(--panel); display:flex; gap:10px; align-items:flex-end; }
+    .composer textarea { resize:none; min-height:42px; max-height:140px; }
+    @media (max-width: 780px) { aside { width:195px; padding:10px; } .msg { max-width:94%; } }
   </style>
 </head>
 <body>
   <aside>
     <div class="brand"><span class="dot"></span>Rui Desktop</div>
     <nav>
-      <button class="active" onclick="openTab('chat', this)">Чат</button>
+      <button class="active" onclick="openTab('chat', this)">Чат (API / Локально)</button>
       <button onclick="openTab('agent', this)">Агент и Задачи</button>
-      <button onclick="openTab('api', this)">API и Роутинг</button>
+      <button onclick="openTab('api', this)">API и Сервер</button>
     </nav>
-    <div class="spacer"></div>
-    <div class="sys" id="sys-info">Загрузка Rust-ядра...</div>
+    <button class="web-btn" id="open-web-btn" onclick="openFullWeb()">↗ Полная веб-версия Rui</button>
+
+    <div class="chat-list-hdr">
+      <span>Локальные чаты</span>
+      <button onclick="createChat()">+ Новый</button>
+    </div>
+    <div class="chat-list" id="chat-list"></div>
+
+    <div class="footer">
+      <button class="upd-btn" id="upd-btn" onclick="checkUpdates()">Проверить обновления</button>
+      <div class="upd-msg" id="upd-msg"></div>
+      <button class="upd-dl" id="upd-dl" onclick="downloadUpdate()">Скачать новую версию</button>
+      <div class="sys" id="sys-info">Загрузка Rust-ядра...</div>
+    </div>
   </aside>
+
   <main>
     <section id="tab-chat" class="tab active">
-      <h2>Rui Чат</h2>
-      <div class="card">
-        <p style="margin:0;color:var(--muted)">Базовый каркас Rui Desktop v0.1 запущен на Rust + Tauri v2. При закрытии окна приложение сворачивается в системный трей, не мешая играм.</p>
+      <div class="chat-hdr">
+        <div class="modes">
+          <button class="mode-chip active" data-mode="normal" onclick="setMode('normal', this)">Обычный</button>
+          <button class="mode-chip" data-mode="work" onclick="setMode('work', this)">Работа</button>
+          <button class="mode-chip" data-mode="rp" onclick="setMode('rp', this)">История</button>
+        </div>
+        <div class="model-badge" id="active-model-badge">API не выбран</div>
+      </div>
+      <div class="messages" id="messages"></div>
+      <div class="composer">
+        <textarea id="chat-input" rows="1" placeholder="Напишите сообщение… (Enter — отправить, Shift+Enter — перенос)"></textarea>
+        <button class="primary" id="send-btn" onclick="sendChat()">Отправить</button>
       </div>
     </section>
 
     <section id="tab-agent" class="tab">
-      <h2>Агент и фоновые задачи</h2>
-      <div class="card row">
-        <div>
-          <strong>Игровой / Тихий режим</strong>
-          <div style="font-size:13px;color:var(--muted)">Только фоновые инструменты (HTTP, файлы, API), без перехвата экрана</div>
+      <div class="pad-scroll">
+        <h2>Агент и фоновые задачи</h2>
+        <div class="card row">
+          <div>
+            <strong>Игровой / Тихий режим</strong>
+            <div style="font-size:13px;color:var(--muted)">Только фоновые инструменты (HTTP, файлы, API), без перехвата экрана</div>
+          </div>
+          <input type="checkbox" id="quiet-mode" checked style="width:20px;height:20px;margin:0" />
         </div>
-        <input type="checkbox" id="quiet-mode" checked style="width:20px;height:20px;margin:0" />
-      </div>
-      <div class="card">
-        <strong>SportsAI — вторничный отчёт</strong>
-        <div style="font-size:13px;color:var(--muted);margin-top:4px">Статус: готов к подключению на следующем шаге (сбор JSON → проверка стоп-слов → Telegram + черновик Sports.ru).</div>
+        <div class="card">
+          <strong>SportsAI — вторничный отчёт (12:00 МСК)</strong>
+          <div style="font-size:13px;color:var(--muted);margin-top:4px">Следующий релиз (v0.3): визуальный конструктор сценариев, расписание, режимы смелости агента, проверка стоп-слов и отчётность в Telegram.</div>
+        </div>
       </div>
     </section>
 
     <section id="tab-api" class="tab">
-      <h2>API и Роутинг моделей</h2>
-      <div class="card">
-        <label>OpenAI-совместимый URL (наш veiro-server или внешний OpenRouter / Gemini / OpenAI)</label>
-        <input id="api-url" value="http://192.168.1.193:8081/v1" />
-        <label>API-ключ (необязательно для локального сервера)</label>
-        <input id="api-key" type="password" placeholder="sk-..." />
-        <button class="primary" onclick="checkApi()">Проверить подключение</button>
-        <div id="api-status" class="status"></div>
+      <div class="pad-scroll">
+        <h2>Сервер Rui и внешние API-ключи (BYOK)</h2>
+        <div class="card">
+          <label>Адрес полной веб-версии Rui (для кнопки «Полная веб-версия Rui»)</label>
+          <input id="web-url" value="https://disquisitive.duckdns.org:48721" />
+          <div id="web-status" class="status"></div>
+        </div>
+        <div class="card">
+          <label>OpenAI-совместимый API URL (OpenRouter, Gemini, OpenAI, ProxyAPI или локальный сервер)</label>
+          <input id="api-url" placeholder="https://openrouter.ai/api/v1" />
+          <label>API-ключ (хранится локально на этом ПК)</label>
+          <input id="api-key" type="password" placeholder="sk-..." />
+          <label>Модель (заполнится после проверки или введите вручную)</label>
+          <input id="api-model" placeholder="например: google/gemini-2.5-flash" />
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <button class="primary" id="save-api-btn" onclick="saveSettings()">Сохранить</button>
+            <button class="upd-btn" style="width:auto;padding:9px 14px" id="check-api-btn" onclick="checkApi()">Проверить подключение</button>
+          </div>
+          <div id="api-status" class="status"></div>
+        </div>
       </div>
     </section>
   </main>
 
   <script>
+    const STORAGE_CFG = 'rui_desktop_cfg_v2';
+    const STORAGE_CHATS = 'rui_desktop_chats_v2';
+    const MODE_PROMPTS = {
+      normal: 'Ты Rui — живой, полезный и честный ассистент. Отвечай по делу на русском языке.',
+      work: 'Ты Rui в режиме «Работа». Давай структурированные, точные и практичные ответы без воды.',
+      rp: 'Ты Rui в режиме «История». Веди живую художественную сцену, держи ритм и атмосферу.'
+    };
+
+    let cfg = JSON.parse(localStorage.getItem(STORAGE_CFG) || 'null') || {
+      webUrl: 'https://disquisitive.duckdns.org:48721',
+      apiUrl: '',
+      apiKey: '',
+      apiModel: ''
+    };
+    let chats = JSON.parse(localStorage.getItem(STORAGE_CHATS) || '[]');
+    let currentChatId = chats[0]?.id || null;
+    let currentMode = 'normal';
+    let isSending = false;
+    let latestDownloadUrl = '';
+
+    function saveChats() { localStorage.setItem(STORAGE_CHATS, JSON.stringify(chats)); }
+    function escapeHtml(s) {
+      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+    function renderMd(raw) {
+      let s = escapeHtml(raw);
+      s = s.replace(/```([\s\S]*?)```/g, (_, code) => `<pre>${code.trim()}</pre>`);
+      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      return s;
+    }
+
     function openTab(id, btn) {
       document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
       document.querySelectorAll('nav button').forEach(el => el.classList.remove('active'));
       document.getElementById('tab-' + id).classList.add('active');
+      if (btn) btn.classList.add('active');
+    }
+
+    function setMode(mode, btn) {
+      currentMode = mode;
+      document.querySelectorAll('.mode-chip').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
     }
 
+    function createChat() {
+      const id = 'c_' + Date.now();
+      chats.unshift({ id, title: 'Новый чат', messages: [] });
+      currentChatId = id;
+      saveChats();
+      renderChatList();
+      renderMessages();
+      openTab('chat', document.querySelector('nav button'));
+    }
+
+    function deleteChat(id, ev) {
+      ev.stopPropagation();
+      chats = chats.filter(c => c.id !== id);
+      if (currentChatId === id) currentChatId = chats[0]?.id || null;
+      saveChats();
+      renderChatList();
+      renderMessages();
+    }
+
+    function renderChatList() {
+      const box = document.getElementById('chat-list');
+      box.innerHTML = '';
+      if (!chats.length) {
+        box.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:6px">Чатов пока нет</div>';
+        return;
+      }
+      chats.forEach(c => {
+        const div = document.createElement('div');
+        div.className = 'chat-item' + (c.id === currentChatId ? ' active' : '');
+        div.onclick = () => { currentChatId = c.id; renderChatList(); renderMessages(); openTab('chat', document.querySelector('nav button')); };
+        div.innerHTML = `<span>${escapeHtml(c.title)}</span><button class="chat-del" title="Удалить">×</button>`;
+        div.querySelector('.chat-del').onclick = (e) => deleteChat(c.id, e);
+        box.appendChild(div);
+      });
+    }
+
+    function renderMessages() {
+      const box = document.getElementById('messages');
+      const chat = chats.find(c => c.id === currentChatId);
+      if (!chat || !chat.messages.length) {
+        box.innerHTML = `<div class="empty-state">
+          <strong>Rui Desktop v0.2</strong><br><br>
+          Для всех чатов с сервера (OAuth, папки, память, загрузка файлов) нажмите <b>«↗ Полная веб-версия Rui»</b> слева.<br><br>
+          А здесь можно общаться напрямую через любой подключённый API-ключ (вкладка <b>«API и Сервер»</b>).
+        </div>`;
+        return;
+      }
+      box.innerHTML = '';
+      chat.messages.forEach(m => {
+        const el = document.createElement('div');
+        el.className = 'msg ' + (m.isError ? 'error' : m.role);
+        el.innerHTML = m.role === 'user' ? escapeHtml(m.content) : renderMd(m.content);
+        box.appendChild(el);
+      });
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendChat() {
+      if (isSending) return;
+      const input = document.getElementById('chat-input');
+      const text = input.value.trim();
+      if (!text) return;
+
+      if (!currentChatId) createChat();
+      const chat = chats.find(c => c.id === currentChatId);
+      if (!chat.messages.length) chat.title = text.slice(0, 34);
+
+      chat.messages.push({ role: 'user', content: text });
+      input.value = '';
+      saveChats();
+      renderChatList();
+      renderMessages();
+
+      const btn = document.getElementById('send-btn');
+      isSending = true;
+      btn.disabled = true;
+      btn.textContent = 'Думаю…';
+
+      try {
+        const apiMessages = [
+          { role: 'system', content: MODE_PROMPTS[currentMode] },
+          ...chat.messages.filter(m => !m.isError).slice(-16).map(m => ({ role: m.role, content: m.content }))
+        ];
+        const res = await window.__TAURI__.core.invoke('chat_complete', {
+          baseUrl: cfg.apiUrl,
+          apiKey: cfg.apiKey,
+          model: cfg.apiModel,
+          messages: apiMessages,
+          temperature: currentMode === 'work' ? 0.3 : 0.75
+        });
+        if (res.ok) {
+          chat.messages.push({ role: 'assistant', content: res.content });
+        } else {
+          chat.messages.push({ role: 'assistant', content: res.error || 'Неизвестная ошибка API', isError: true });
+        }
+      } catch (e) {
+        chat.messages.push({ role: 'assistant', content: 'Ошибка вызова: ' + e, isError: true });
+      } finally {
+        isSending = false;
+        btn.disabled = false;
+        btn.textContent = 'Отправить';
+        saveChats();
+        renderMessages();
+      }
+    }
+
+    async function openFullWeb() {
+      const btn = document.getElementById('open-web-btn');
+      btn.disabled = true;
+      try {
+        await window.__TAURI__.core.invoke('open_rui_web_window', { url: cfg.webUrl });
+      } catch (e) {
+        const st = document.getElementById('web-status');
+        st.className = 'status err';
+        st.textContent = 'Не удалось открыть веб-версию: ' + e;
+        openTab('api', document.querySelectorAll('nav button')[2]);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function syncForm() {
+      document.getElementById('web-url').value = cfg.webUrl || '';
+      document.getElementById('api-url').value = cfg.apiUrl || '';
+      document.getElementById('api-key').value = cfg.apiKey || '';
+      document.getElementById('api-model').value = cfg.apiModel || '';
+      document.getElementById('active-model-badge').textContent = cfg.apiUrl
+        ? `API: ${cfg.apiModel || 'по умолчанию'}`
+        : 'API не настроен (используйте «Полную веб-версию»)';
+    }
+
+    function saveSettings() {
+      cfg.webUrl = document.getElementById('web-url').value.trim();
+      cfg.apiUrl = document.getElementById('api-url').value.trim();
+      cfg.apiKey = document.getElementById('api-key').value.trim();
+      cfg.apiModel = document.getElementById('api-model').value.trim();
+      localStorage.setItem(STORAGE_CFG, JSON.stringify(cfg));
+      syncForm();
+      const el = document.getElementById('api-status');
+      el.className = 'status ok';
+      el.textContent = 'Настройки сохранены локально';
+    }
+
+    async function checkApi() {
+      saveSettings();
+      const btn = document.getElementById('check-api-btn');
+      const el = document.getElementById('api-status');
+      btn.disabled = true;
+      el.className = 'status';
+      el.textContent = 'Проверяю подключение…';
+      try {
+        const res = await window.__TAURI__.core.invoke('test_api_endpoint', {
+          baseUrl: cfg.apiUrl,
+          apiKey: cfg.apiKey
+        });
+        el.className = 'status ' + (res.ok ? 'ok' : 'err');
+        el.textContent = res.message;
+        if (res.ok && res.models && res.models.length && !cfg.apiModel) {
+          cfg.apiModel = res.models[0];
+          localStorage.setItem(STORAGE_CFG, JSON.stringify(cfg));
+          syncForm();
+        }
+      } catch (e) {
+        el.className = 'status err';
+        el.textContent = 'Ошибка: ' + e;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function checkUpdates() {
+      const btn = document.getElementById('upd-btn');
+      const msg = document.getElementById('upd-msg');
+      const dl = document.getElementById('upd-dl');
+      btn.disabled = true;
+      dl.style.display = 'none';
+      msg.className = 'upd-msg';
+      msg.textContent = 'Проверяю GitHub Releases…';
+      try {
+        const res = await window.__TAURI__.core.invoke('check_updates');
+        msg.className = 'upd-msg ' + (res.ok ? (res.has_update ? 'ok' : '') : 'err');
+        msg.textContent = res.message;
+        if (res.ok && res.has_update && res.download_url) {
+          latestDownloadUrl = res.download_url;
+          dl.style.display = 'block';
+        }
+      } catch (e) {
+        msg.className = 'upd-msg err';
+        msg.textContent = 'Ошибка проверки: ' + e;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function downloadUpdate() {
+      if (!latestDownloadUrl) return;
+      try {
+        await window.__TAURI__.core.invoke('open_external_url', { url: latestDownloadUrl });
+      } catch (e) {
+        document.getElementById('upd-msg').textContent = 'Не удалось открыть ссылку: ' + e;
+      }
+    }
+
+    document.getElementById('chat-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendChat();
+      }
+    });
+
     async function init() {
+      syncForm();
+      renderChatList();
+      renderMessages();
       try {
         const info = await window.__TAURI__.core.invoke('get_system_info');
         document.getElementById('sys-info').textContent = `v${info.version} · ${info.os} (${info.arch})`;
       } catch (e) {
         document.getElementById('sys-info').textContent = 'Режим предпросмотра';
-      }
-    }
-
-    async function checkApi() {
-      const el = document.getElementById('api-status');
-      el.className = 'status';
-      el.textContent = 'Проверяю...';
-      try {
-        const res = await window.__TAURI__.core.invoke('test_api_endpoint', {
-          baseUrl: document.getElementById('api-url').value,
-          apiKey: document.getElementById('api-key').value
-        });
-        el.className = 'status ' + (res.ok ? 'ok' : 'err');
-        el.textContent = res.message;
-      } catch (e) {
-        el.className = 'status err';
-        el.textContent = 'Ошибка: ' + e;
       }
     }
     init();
