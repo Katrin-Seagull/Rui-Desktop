@@ -1,13 +1,22 @@
+use chrono::{Datelike, FixedOffset, Timelike, Utc, Weekday};
+use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::Duration;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, WindowEvent,
+    Manager, State, WindowEvent,
 };
 
 const GITHUB_REPO: &str = "Katrin-Seagull/Rui-Desktop";
+const DEFAULT_STOP_WORDS: &str = "ставк, букмекер, бк, кэф, коэф, каппер, валуй, +value, выгодн, прибыл, доход, выигр, прогруз, гарант, roi, фора, тб, тм, пари";
 
 #[derive(Serialize)]
 struct SystemInfo {
@@ -17,24 +26,10 @@ struct SystemInfo {
 }
 
 #[derive(Serialize)]
-struct EndpointCheck {
+struct ProxyCheck {
     ok: bool,
-    status: u16,
+    ip: String,
     message: String,
-    models: Vec<String>,
-}
-
-#[derive(Deserialize, Serialize, Clone)]
-struct ChatMessage {
-    role: String,
-    content: String,
-}
-
-#[derive(Serialize)]
-struct ChatReply {
-    ok: bool,
-    content: String,
-    error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -48,13 +43,163 @@ struct UpdateInfo {
     message: String,
 }
 
-fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+#[derive(Serialize, Deserialize, Clone)]
+struct Scenario {
+    id: String,
+    name: String,
+    enabled: bool,
+    schedule_day: String,
+    schedule_time: String,
+    proxy_url: String,
+    data_url: String,
+    ai_base_url: String,
+    ai_api_key: String,
+    ai_model: String,
+    prompt_template: String,
+    stop_words: String,
+    boldness: String,
+    decompose_plan: bool,
+    tg_bot_token: String,
+    tg_channel_id: String,
+    tg_admin_chat_id: String,
+    #[serde(default)]
+    last_run_key: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct StepLog {
+    time: String,
+    title: String,
+    thought: String,
+    action: String,
+    status: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct RunReport {
+    id: String,
+    scenario_id: String,
+    scenario_name: String,
+    started_at: String,
+    duration_ms: u64,
+    status: String,
+    summary: String,
+    output_preview: String,
+    steps: Vec<StepLog>,
+}
+
+struct AppState {
+    data_dir: PathBuf,
+    scenarios: Mutex<Vec<Scenario>>,
+    runs: Mutex<Vec<RunReport>>,
+    quiet_mode: AtomicBool,
+    running: AtomicBool,
+    cancel_flag: AtomicBool,
+}
+
+struct RunGuard(Arc<AppState>);
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::SeqCst);
+        self.0.cancel_flag.store(false, Ordering::SeqCst);
+    }
+}
+
+fn msk_now() -> chrono::DateTime<FixedOffset> {
+    let tz = FixedOffset::east_opt(3 * 3600).unwrap();
+    Utc::now().with_timezone(&tz)
+}
+
+fn now_hms() -> String {
+    msk_now().format("%H:%M:%S").to_string()
+}
+
+fn default_scenarios() -> Vec<Scenario> {
+    vec![Scenario {
+        id: "sportsai_tuesday".to_string(),
+        name: "SportsAI — вторничный отчёт (12:00 МСК)".to_string(),
+        enabled: false,
+        schedule_day: "tue".to_string(),
+        schedule_time: "12:00".to_string(),
+        proxy_url: String::new(),
+        data_url: "http://192.168.1.193:8095/api/live-wave".to_string(),
+        ai_base_url: String::new(),
+        ai_api_key: String::new(),
+        ai_model: "google/gemini-2.5-flash".to_string(),
+        prompt_template: "Напиши короткий, живой пост для блога SportsAI по свежим цифрам статистики ниже. Язык простой, человеческий, без канцелярита и штампов ИИ, строго в терминах спортивной статистики и вероятностных моделей (без упоминания ставок, БК и коэффициентов).\n\nСвежие данные:\n{{data}}".to_string(),
+        stop_words: DEFAULT_STOP_WORDS.to_string(),
+        boldness: "persistent".to_string(),
+        decompose_plan: true,
+        tg_bot_token: String::new(),
+        tg_channel_id: "@Sports_Ai_blog".to_string(),
+        tg_admin_chat_id: String::new(),
+        last_run_key: String::new(),
+    }]
+}
+
+impl AppState {
+    fn load(data_dir: PathBuf) -> Arc<Self> {
+        let _ = fs::create_dir_all(&data_dir);
+        let sc_path = data_dir.join("scenarios.json");
+        let runs_path = data_dir.join("runs.json");
+
+        let scenarios: Vec<Scenario> = fs::read_to_string(&sc_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .filter(|v: &Vec<Scenario>| !v.is_empty())
+            .unwrap_or_else(default_scenarios);
+
+        let runs: Vec<RunReport> = fs::read_to_string(&runs_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let state = Arc::new(Self {
+            data_dir,
+            scenarios: Mutex::new(scenarios),
+            runs: Mutex::new(runs),
+            quiet_mode: AtomicBool::new(true),
+            running: AtomicBool::new(false),
+            cancel_flag: AtomicBool::new(false),
+        });
+        state.persist_scenarios();
+        state
+    }
+
+    fn persist_scenarios(&self) {
+        if let Ok(guard) = self.scenarios.lock() {
+            if let Ok(json) = serde_json::to_string_pretty(&*guard) {
+                let _ = fs::write(self.data_dir.join("scenarios.json"), json);
+            }
+        }
+    }
+
+    fn push_run(&self, report: RunReport) {
+        if let Ok(mut guard) = self.runs.lock() {
+            guard.insert(0, report);
+            guard.truncate(50);
+            if let Ok(json) = serde_json::to_string_pretty(&*guard) {
+                let _ = fs::write(self.data_dir.join("runs.json"), json);
+            }
+        }
+    }
+}
+
+fn build_http_client(timeout_secs: u64, proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(format!("Rui-Desktop/{}", env!("CARGO_PKG_VERSION")))
-        .danger_accept_invalid_certs(true)
-        .build()
-        .map_err(|e| format!("Ошибка HTTP-клиента: {}", e))
+        .danger_accept_invalid_certs(true);
+
+    if let Some(p) = proxy_url {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            let proxy = reqwest::Proxy::all(trimmed)
+                .map_err(|e| format!("Некорректный прокси '{}': {}", trimmed, e))?;
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build().map_err(|e| format!("Ошибка HTTP-клиента: {}", e))
 }
 
 fn parse_semver(v: &str) -> (u32, u32, u32) {
@@ -67,6 +212,506 @@ fn parse_semver(v: &str) -> (u32, u32, u32) {
     )
 }
 
+fn find_stop_words(text: &str, stop_words_csv: &str) -> Vec<String> {
+    let mut hits = Vec::new();
+    for raw in stop_words_csv.split(',') {
+        let w = raw.trim();
+        if w.is_empty() {
+            continue;
+        }
+        let pat = regex::escape(w);
+        if let Ok(re) = RegexBuilder::new(&pat).case_insensitive(true).build() {
+            if re.is_match(text) {
+                hits.push(w.to_string());
+            }
+        }
+    }
+    hits
+}
+
+async fn send_telegram(client: &reqwest::Client, token: &str, chat_id: &str, text: &str) -> Result<(), String> {
+    if token.trim().is_empty() || chat_id.trim().is_empty() {
+        return Err("Не задан Telegram Bot Token или Chat ID".to_string());
+    }
+    let url = format!("https://api.telegram.org/bot{}/sendMessage", token.trim());
+    let body = serde_json::json!({
+        "chat_id": chat_id.trim(),
+        "text": text.chars().take(4000).collect::<String>(),
+        "disable_web_page_preview": true
+    });
+    let resp = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Ошибка сети Telegram: {}", e))?;
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let t = resp.text().await.unwrap_or_default();
+        return Err(format!("Telegram HTTP {}: {}", code, t.chars().take(180).collect::<String>()));
+    }
+    Ok(())
+}
+
+async fn call_llm(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system: &str,
+    user_msg: &str,
+) -> Result<String, String> {
+    let url = format!("{}/chat/completions", base_url.trim().trim_end_matches('/'));
+    let payload = serde_json::json!({
+        "model": if model.trim().is_empty() { "default" } else { model.trim() },
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_msg}
+        ],
+        "temperature": 0.5,
+        "stream": false
+    });
+    let mut req = client.post(&url).json(&payload);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key.trim());
+    }
+    let resp = req.send().await.map_err(|e| format!("Ошибка сети LLM: {}", e))?;
+    let status = resp.status();
+    let txt = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("LLM HTTP {}: {}", status.as_u16(), txt.chars().take(200).collect::<String>()));
+    }
+    let val: Value = serde_json::from_str(&txt).map_err(|e| format!("Некорректный JSON LLM: {}", e))?;
+    let content = val
+        .pointer("/choices/0/message/content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if content.is_empty() {
+        Err("Модель вернула пустой ответ".to_string())
+    } else {
+        Ok(content)
+    }
+}
+
+async fn execute_scenario(state: Arc<AppState>, sc: Scenario, dry_run: bool) -> RunReport {
+    let started = Instant::now();
+    let started_at = msk_now().format("%d.%m.%Y %H:%M:%S МСК").to_string();
+    let run_id = format!("run_{}", Utc::now().timestamp_millis());
+    let mut steps: Vec<StepLog> = Vec::new();
+    let max_retries: usize = match sc.boldness.as_str() {
+        "cautious" => 0,
+        "relentless" => 2,
+        _ => 1,
+    };
+
+    if state.running.swap(true, Ordering::SeqCst) {
+        return RunReport {
+            id: run_id,
+            scenario_id: sc.id,
+            scenario_name: sc.name,
+            started_at,
+            duration_ms: 0,
+            status: "failed".to_string(),
+            summary: "Уже выполняется другой сценарий — дождитесь завершения или нажмите «Стоп»".to_string(),
+            output_preview: String::new(),
+            steps,
+        };
+    }
+    let _guard = RunGuard(state.clone());
+
+    let client = match build_http_client(90, Some(&sc.proxy_url)) {
+        Ok(c) => c,
+        Err(e) => {
+            steps.push(StepLog {
+                time: now_hms(),
+                title: "Инициализация сети".to_string(),
+                thought: "Настраиваю сетевой клиент и прокси".to_string(),
+                action: e.clone(),
+                status: "error".to_string(),
+            });
+            let rep = RunReport {
+                id: run_id,
+                scenario_id: sc.id,
+                scenario_name: sc.name,
+                started_at,
+                duration_ms: started.elapsed().as_millis() as u64,
+                status: "failed".to_string(),
+                summary: format!("Опустил руки на старте: {}", e),
+                output_preview: String::new(),
+                steps,
+            };
+            state.push_run(rep.clone());
+            return rep;
+        }
+    };
+
+    let finish_fail = |state: &Arc<AppState>,
+                       steps: Vec<StepLog>,
+                       reason: String,
+                       preview: String,
+                       sc: &Scenario|
+     -> RunReport {
+        let rep = RunReport {
+            id: run_id.clone(),
+            scenario_id: sc.id.clone(),
+            scenario_name: sc.name.clone(),
+            started_at: started_at.clone(),
+            duration_ms: started.elapsed().as_millis() as u64,
+            status: "failed".to_string(),
+            summary: format!("Опустил руки: {}", reason),
+            output_preview: preview,
+            steps,
+        };
+        state.push_run(rep.clone());
+        rep
+    };
+
+    // ШАГ 1: Сбор данных (с повторами по режиму смелости)
+    let mut fetched_data = String::new();
+    if !sc.data_url.trim().is_empty() {
+        let mut last_err = String::new();
+        for attempt in 0..=max_retries {
+            if state.cancel_flag.load(Ordering::SeqCst) {
+                steps.push(StepLog {
+                    time: now_hms(),
+                    title: "Остановка пользователем".to_string(),
+                    thought: "Получен сигнал «Стоп»".to_string(),
+                    action: "Выполнение прервано".to_string(),
+                    status: "warn".to_string(),
+                });
+                let rep = RunReport {
+                    id: run_id,
+                    scenario_id: sc.id,
+                    scenario_name: sc.name,
+                    started_at,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    status: "stopped".to_string(),
+                    summary: "Остановлено пользователем".to_string(),
+                    output_preview: String::new(),
+                    steps,
+                };
+                state.push_run(rep.clone());
+                return rep;
+            }
+            match client.get(sc.data_url.trim()).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let body = resp.text().await.unwrap_or_default();
+                    fetched_data = body.chars().take(3500).collect();
+                    steps.push(StepLog {
+                        time: now_hms(),
+                        title: "Сбор данных".to_string(),
+                        thought: format!("Забираю свежие данные с {}", sc.data_url.trim()),
+                        action: format!("Получено {} символов (попытка {})", fetched_data.len(), attempt + 1),
+                        status: "ok".to_string(),
+                    });
+                    last_err.clear();
+                    break;
+                }
+                Ok(resp) => last_err = format!("HTTP {}", resp.status().as_u16()),
+                Err(e) => last_err = e.to_string(),
+            }
+            if attempt < max_retries {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+        if !last_err.is_empty() {
+            steps.push(StepLog {
+                time: now_hms(),
+                title: "Сбор данных".to_string(),
+                thought: "Источник данных не ответил после всех попыток".to_string(),
+                action: last_err.clone(),
+                status: "error".to_string(),
+            });
+            let alert = format!("[Rui Агент — нужна помощь]\nСценарий «{}» остановился на шаге «Сбор данных»:\n{}", sc.name, last_err);
+            let _ = send_telegram(&client, &sc.tg_bot_token, &sc.tg_admin_chat_id, &alert).await;
+            return finish_fail(&state, steps, format!("источник данных недоступен ({})", last_err), String::new(), &sc);
+        }
+    } else {
+        steps.push(StepLog {
+            time: now_hms(),
+            title: "Сбор данных".to_string(),
+            thought: "URL источника не указан — пропускаю шаг".to_string(),
+            action: "Работаю только по тексту задачи".to_string(),
+            status: "ok".to_string(),
+        });
+    }
+
+    if sc.ai_base_url.trim().is_empty() {
+        let msg = "Не указан URL API модели в настройках сценария (например, https://openrouter.ai/api/v1)".to_string();
+        steps.push(StepLog {
+            time: now_hms(),
+            title: "Подготовка вызова ИИ".to_string(),
+            thought: "Проверяю настройки модели".to_string(),
+            action: msg.clone(),
+            status: "error".to_string(),
+        });
+        return finish_fail(&state, steps, msg, fetched_data, &sc);
+    }
+
+    // ШАГ 2: Декомпозиция (Plan-and-Execute) — изолированный короткий план
+    let mut plan_text = String::new();
+    if sc.decompose_plan {
+        let plan_prompt = format!(
+            "Разбей задачу на 3 коротких конкретных пункта (без воды, по 1 строке на пункт), чтобы выполнить её последовательно:\n\n{}",
+            sc.prompt_template.chars().take(600).collect::<String>()
+        );
+        match call_llm(
+            &client,
+            &sc.ai_base_url,
+            &sc.ai_api_key,
+            &sc.ai_model,
+            "Ты планировщик задач. Отвечай кратким нумерованным списком из 3 пунктов.",
+            &plan_prompt,
+        )
+        .await
+        {
+            Ok(p) => {
+                plan_text = p.clone();
+                steps.push(StepLog {
+                    time: now_hms(),
+                    title: "Декомпозиция (План)".to_string(),
+                    thought: "Разбиваю задачу на отдельные пункты, чтобы не потерять фокус".to_string(),
+                    action: p.chars().take(260).collect(),
+                    status: "ok".to_string(),
+                });
+            }
+            Err(e) => {
+                steps.push(StepLog {
+                    time: now_hms(),
+                    title: "Декомпозиция (План)".to_string(),
+                    thought: "Не удалось построить план — перехожу напрямую к выполнению".to_string(),
+                    action: e,
+                    status: "warn".to_string(),
+                });
+            }
+        }
+    }
+
+    // ШАГ 3: Генерация результата
+    let mut filled_prompt = sc.prompt_template.replace("{{data}}", &fetched_data);
+    if !plan_text.is_empty() {
+        filled_prompt = format!("Следуй этому плану:\n{}\n\nЗадача:\n{}", plan_text, filled_prompt);
+    }
+
+    let mut generated = match call_llm(
+        &client,
+        &sc.ai_base_url,
+        &sc.ai_api_key,
+        &sc.ai_model,
+        "Ты исполнитель автономного сценария Rui. Пиши чётко, живо, без штампов ИИ и строго по фактам.",
+        &filled_prompt,
+    )
+    .await
+    {
+        Ok(text) => {
+            steps.push(StepLog {
+                time: now_hms(),
+                title: "Генерация текста".to_string(),
+                thought: format!("Вызвал модель {}", sc.ai_model),
+                action: format!("Получен текст длиной {} символов", text.len()),
+                status: "ok".to_string(),
+            });
+            text
+        }
+        Err(e) => {
+            steps.push(StepLog {
+                time: now_hms(),
+                title: "Генерация текста".to_string(),
+                thought: "Модель не ответила".to_string(),
+                action: e.clone(),
+                status: "error".to_string(),
+            });
+            let alert = format!("[Rui Агент — нужна помощь]\nСценарий «{}» остановился на генерации текста:\n{}", sc.name, e);
+            let _ = send_telegram(&client, &sc.tg_bot_token, &sc.tg_admin_chat_id, &alert).await;
+            return finish_fail(&state, steps, e, String::new(), &sc);
+        }
+    };
+
+    // ШАГ 4: Проверка стоп-слов (Compliance Gate) + 1 авто-перезапись для persistent/relentless
+    let mut hits = find_stop_words(&generated, &sc.stop_words);
+    if !hits.is_empty() && sc.boldness != "cautious" {
+        steps.push(StepLog {
+            time: now_hms(),
+            title: "Фильтр стоп-слов (исправление)".to_string(),
+            thought: format!("Найдены запрещённые слова: {}. Прошу модель переписать чисто.", hits.join(", ")),
+            action: "Автоматическая перегенерация (1 попытка)".to_string(),
+            status: "warn".to_string(),
+        });
+        let fix_prompt = format!(
+            "Перепиши этот текст, ПОЛНОСТЬЮ убрав слова/корни ({}) и заменив их нейтральными терминами спортивной статистики и моделирования. Сохрани факты и живой стиль:\n\n{}",
+            hits.join(", "),
+            generated
+        );
+        if let Ok(fixed) = call_llm(
+            &client,
+            &sc.ai_base_url,
+            &sc.ai_api_key,
+            &sc.ai_model,
+            "Ты строгий редактор. Удали все запрещённые слова без потери смысла.",
+            &fix_prompt,
+        )
+        .await
+        {
+            generated = fixed;
+            hits = find_stop_words(&generated, &sc.stop_words);
+        }
+    }
+
+    if !hits.is_empty() {
+        let reason = format!("текст не прошёл фильтр стоп-слов ({}) — публикация заблокирована", hits.join(", "));
+        steps.push(StepLog {
+            time: now_hms(),
+            title: "Фильтр стоп-слов".to_string(),
+            thought: "Защита сработала — не рискую публиковать".to_string(),
+            action: reason.clone(),
+            status: "error".to_string(),
+        });
+        let alert = format!("[Rui Агент — блокировка]\nСценарий «{}»: {}\n\nЧерновик:\n{}", sc.name, reason, generated);
+        let _ = send_telegram(&client, &sc.tg_bot_token, &sc.tg_admin_chat_id, &alert).await;
+        return finish_fail(&state, steps, reason, generated, &sc);
+    } else {
+        steps.push(StepLog {
+            time: now_hms(),
+            title: "Фильтр стоп-слов".to_string(),
+            thought: "Проверяю текст на стоп-триггеры".to_string(),
+            action: "Чисто — нарушений нет".to_string(),
+            status: "ok".to_string(),
+        });
+    }
+
+    // ШАГ 5: Доставка / Dry-run
+    if dry_run {
+        steps.push(StepLog {
+            time: now_hms(),
+            title: "Тестовый прогон (без публикации)".to_string(),
+            thought: "Dry-run активен — в канал ничего не отправляю".to_string(),
+            action: "Готовый текст выведен в предпросмотр отчёта".to_string(),
+            status: "ok".to_string(),
+        });
+        let rep = RunReport {
+            id: run_id,
+            scenario_id: sc.id,
+            scenario_name: sc.name,
+            started_at,
+            duration_ms: started.elapsed().as_millis() as u64,
+            status: "dry_run_ok".to_string(),
+            summary: "Тестовый прогон успешен (без публикации)".to_string(),
+            output_preview: generated,
+            steps,
+        };
+        state.push_run(rep.clone());
+        return rep;
+    }
+
+    if !sc.tg_bot_token.trim().is_empty() && !sc.tg_channel_id.trim().is_empty() {
+        match send_telegram(&client, &sc.tg_bot_token, &sc.tg_channel_id, &generated).await {
+            Ok(_) => steps.push(StepLog {
+                time: now_hms(),
+                title: "Публикация в Telegram".to_string(),
+                thought: format!("Отправляю пост в {}", sc.tg_channel_id),
+                action: "Опубликовано успешно".to_string(),
+                status: "ok".to_string(),
+            }),
+            Err(e) => {
+                steps.push(StepLog {
+                    time: now_hms(),
+                    title: "Публикация в Telegram".to_string(),
+                    thought: "Не удалось опубликовать в канал".to_string(),
+                    action: e.clone(),
+                    status: "error".to_string(),
+                });
+                let alert = format!("[Rui Агент — ошибка публикации]\nСценарий «{}»: {}", sc.name, e);
+                let _ = send_telegram(&client, &sc.tg_bot_token, &sc.tg_admin_chat_id, &alert).await;
+                return finish_fail(&state, steps, e, generated, &sc);
+            }
+        }
+    }
+
+    if !sc.tg_bot_token.trim().is_empty() && !sc.tg_admin_chat_id.trim().is_empty() {
+        let draft = format!("[Rui Агент — готово]\nСценарий «{}» выполнен.\n\nТекст для копирования (Sports.ru и др.):\n\n{}", sc.name, generated);
+        let _ = send_telegram(&client, &sc.tg_bot_token, &sc.tg_admin_chat_id, &draft).await;
+        steps.push(StepLog {
+            time: now_hms(),
+            title: "Черновик и отчёт хозяину".to_string(),
+            thought: "Отправляю копию в личку Telegram".to_string(),
+            action: "Отправлено".to_string(),
+            status: "ok".to_string(),
+        });
+    }
+
+    let rep = RunReport {
+        id: run_id,
+        scenario_id: sc.id,
+        scenario_name: sc.name,
+        started_at,
+        duration_ms: started.elapsed().as_millis() as u64,
+        status: "success".to_string(),
+        summary: "Выполнено полностью".to_string(),
+        output_preview: generated,
+        steps,
+    };
+    state.push_run(rep.clone());
+    rep
+}
+
+fn weekday_matches(day: &str, wd: Weekday) -> bool {
+    match day {
+        "daily" => true,
+        "mon" => wd == Weekday::Mon,
+        "tue" => wd == Weekday::Tue,
+        "wed" => wd == Weekday::Wed,
+        "thu" => wd == Weekday::Thu,
+        "fri" => wd == Weekday::Fri,
+        "sat" => wd == Weekday::Sat,
+        "sun" => wd == Weekday::Sun,
+        _ => false,
+    }
+}
+
+fn start_scheduler(state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            tick.tick().await;
+            let now = msk_now();
+            let hhmm = format!("{:02}:{:02}", now.hour(), now.minute());
+            let run_key = format!("{} {}", now.format("%Y-%m-%d"), hhmm);
+            let wd = now.weekday();
+
+            let due: Option<Scenario> = {
+                if let Ok(mut list) = state.scenarios.lock() {
+                    let mut found = None;
+                    for sc in list.iter_mut() {
+                        if sc.enabled
+                            && sc.schedule_day != "manual"
+                            && weekday_matches(&sc.schedule_day, wd)
+                            && sc.schedule_time.trim() == hhmm
+                            && sc.last_run_key != run_key
+                        {
+                            sc.last_run_key = run_key.clone();
+                            found = Some(sc.clone());
+                            break;
+                        }
+                    }
+                    found
+                } else {
+                    None
+                }
+            };
+
+            if let Some(sc) = due {
+                state.persist_scenarios();
+                let st = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = execute_scenario(st, sc, false).await;
+                });
+            }
+        }
+    });
+}
+
 #[tauri::command]
 fn get_system_info() -> SystemInfo {
     SystemInfo {
@@ -77,163 +722,83 @@ fn get_system_info() -> SystemInfo {
 }
 
 #[tauri::command]
-async fn test_api_endpoint(base_url: String, api_key: String) -> EndpointCheck {
-    let clean_base = base_url.trim().trim_end_matches('/');
-    if clean_base.is_empty() {
-        return EndpointCheck {
-            ok: false,
-            status: 0,
-            message: "Укажите URL API".to_string(),
-            models: vec![],
-        };
-    }
-
-    let url = format!("{}/models", clean_base);
-    let client = match build_http_client(12) {
-        Ok(c) => c,
-        Err(msg) => {
-            return EndpointCheck {
-                ok: false,
-                status: 0,
-                message: msg,
-                models: vec![],
-            }
-        }
-    };
-
-    let mut req = client.get(&url);
-    if !api_key.trim().is_empty() {
-        req = req.bearer_auth(api_key.trim());
-    }
-
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let ok = resp.status().is_success();
-            let body: Value = resp.json().await.unwrap_or(Value::Null);
-            let mut models = Vec::new();
-            if let Some(arr) = body.get("data").and_then(|v| v.as_array()) {
-                for item in arr {
-                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-                        models.push(id.to_string());
-                    }
-                }
-            }
-            let message = if ok {
-                if models.is_empty() {
-                    "Подключение успешно, API отвечает".to_string()
-                } else {
-                    format!("Подключено · найдено моделей: {}", models.len())
-                }
-            } else if status == 401 || status == 403 {
-                format!("Ошибка авторизации (HTTP {}): проверьте API-ключ", status)
-            } else {
-                format!("Сервер ответил кодом HTTP {}", status)
-            };
-            EndpointCheck {
-                ok,
-                status,
-                message,
-                models,
-            }
-        }
-        Err(e) => EndpointCheck {
-            ok: false,
-            status: 0,
-            message: format!("Нет ответа от {}: {}", url, e),
-            models: vec![],
-        },
-    }
+fn list_scenarios(state: State<'_, Arc<AppState>>) -> Vec<Scenario> {
+    state.scenarios.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
 #[tauri::command]
-async fn chat_complete(
-    base_url: String,
-    api_key: String,
-    model: String,
-    messages: Vec<ChatMessage>,
-    temperature: Option<f32>,
-) -> ChatReply {
-    let clean_base = base_url.trim().trim_end_matches('/');
-    if clean_base.is_empty() {
-        return ChatReply {
-            ok: false,
-            content: String::new(),
-            error: Some("Сначала укажите URL API во вкладке «API и Роутинг»".to_string()),
-        };
+fn save_scenario(state: State<'_, Arc<AppState>>, scenario: Scenario) -> Vec<Scenario> {
+    if let Ok(mut g) = state.scenarios.lock() {
+        if let Some(pos) = g.iter().position(|x| x.id == scenario.id) {
+            g[pos] = scenario;
+        } else {
+            g.push(scenario);
+        }
     }
+    state.persist_scenarios();
+    state.scenarios.lock().map(|g| g.clone()).unwrap_or_default()
+}
 
-    let url = format!("{}/chat/completions", clean_base);
-    let client = match build_http_client(120) {
+#[tauri::command]
+fn delete_scenario(state: State<'_, Arc<AppState>>, id: String) -> Vec<Scenario> {
+    if let Ok(mut g) = state.scenarios.lock() {
+        g.retain(|x| x.id != id);
+    }
+    state.persist_scenarios();
+    state.scenarios.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn list_runs(state: State<'_, Arc<AppState>>) -> Vec<RunReport> {
+    state.runs.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_quiet_mode(state: State<'_, Arc<AppState>>, enabled: bool) {
+    state.quiet_mode.store(enabled, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn stop_current_run(state: State<'_, Arc<AppState>>) {
+    state.cancel_flag.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn run_scenario_now(state: State<'_, Arc<AppState>>, id: String, dry_run: bool) -> Result<RunReport, String> {
+    let sc = state
+        .scenarios
+        .lock()
+        .ok()
+        .and_then(|g| g.iter().find(|x| x.id == id).cloned())
+        .ok_or_else(|| "Сценарий не найден".to_string())?;
+    Ok(execute_scenario(state.inner().clone(), sc, dry_run).await)
+}
+
+#[tauri::command]
+async fn check_proxy_ip(proxy_url: String) -> ProxyCheck {
+    let client = match build_http_client(10, Some(&proxy_url)) {
         Ok(c) => c,
-        Err(msg) => {
-            return ChatReply {
-                ok: false,
-                content: String::new(),
-                error: Some(msg),
-            }
-        }
+        Err(e) => return ProxyCheck { ok: false, ip: String::new(), message: e },
     };
-
-    let payload = serde_json::json!({
-        "model": if model.trim().is_empty() { "default" } else { model.trim() },
-        "messages": messages,
-        "temperature": temperature.unwrap_or(0.7),
-        "stream": false
-    });
-
-    let mut req = client.post(&url).json(&payload);
-    if !api_key.trim().is_empty() {
-        req = req.bearer_auth(api_key.trim());
-    }
-
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                let snippet: String = text.chars().take(240).collect();
-                return ChatReply {
-                    ok: false,
-                    content: String::new(),
-                    error: Some(format!("HTTP {}: {}", status.as_u16(), snippet)),
-                };
-            }
-            let val: Value = match serde_json::from_str(&text) {
-                Ok(v) => v,
-                Err(e) => {
-                    return ChatReply {
-                        ok: false,
-                        content: String::new(),
-                        error: Some(format!("Некорректный JSON от API: {}", e)),
-                    }
-                }
-            };
-            let content = val
-                .pointer("/choices/0/message/content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-
-            if content.is_empty() {
-                ChatReply {
-                    ok: false,
-                    content: String::new(),
-                    error: Some("Модель вернула пустой ответ".to_string()),
-                }
-            } else {
-                ChatReply {
-                    ok: true,
-                    content,
-                    error: None,
-                }
+    match client.get("https://api.ipify.org?format=json").send().await {
+        Ok(r) if r.status().is_success() => {
+            let v: Value = r.json().await.unwrap_or(Value::Null);
+            let ip = v.get("ip").and_then(|x| x.as_str()).unwrap_or("?").to_string();
+            ProxyCheck {
+                ok: true,
+                ip: ip.clone(),
+                message: format!("Внешний IP агента: {}", ip),
             }
         }
-        Err(e) => ChatReply {
+        Ok(r) => ProxyCheck {
             ok: false,
-            content: String::new(),
-            error: Some(format!("Ошибка сети: {}", e)),
+            ip: String::new(),
+            message: format!("HTTP {}", r.status().as_u16()),
+        },
+        Err(e) => ProxyCheck {
+            ok: false,
+            ip: String::new(),
+            message: format!("Ошибка прокси/сети: {}", e),
         },
     }
 }
@@ -251,8 +816,8 @@ async fn open_rui_web_window(app: tauri::AppHandle, url: String) -> Result<(), S
     }
     let parsed = tauri::Url::parse(trimmed).map_err(|e| format!("Некорректный URL: {}", e))?;
     tauri::WebviewWindowBuilder::new(&app, "rui-web", tauri::WebviewUrl::External(parsed))
-        .title("Rui AI — Полная веб-версия")
-        .inner_size(1200.0, 820.0)
+        .title("Rui AI — Чат и Настройки")
+        .inner_size(1240.0, 840.0)
         .min_inner_size(420.0, 600.0)
         .build()
         .map_err(|e| format!("Не удалось открыть окно: {}", e))?;
@@ -263,7 +828,7 @@ async fn open_rui_web_window(app: tauri::AppHandle, url: String) -> Result<(), S
 async fn check_updates() -> UpdateInfo {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let api_url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
-    let client = match build_http_client(12) {
+    let client = match build_http_client(12, None) {
         Ok(c) => c,
         Err(msg) => {
             return UpdateInfo {
@@ -280,17 +845,6 @@ async fn check_updates() -> UpdateInfo {
 
     match client.get(&api_url).send().await {
         Ok(resp) => {
-            if resp.status().as_u16() == 404 {
-                return UpdateInfo {
-                    ok: true,
-                    current_version: current.clone(),
-                    latest_version: current,
-                    has_update: false,
-                    download_url: String::new(),
-                    release_url: format!("https://github.com/{}/releases", GITHUB_REPO),
-                    message: "Релизы ещё не опубликованы (установлена актуальная сборка)".to_string(),
-                };
-            }
             if !resp.status().is_success() {
                 return UpdateInfo {
                     ok: false,
@@ -302,13 +856,8 @@ async fn check_updates() -> UpdateInfo {
                     message: format!("GitHub ответил HTTP {}", resp.status().as_u16()),
                 };
             }
-
             let val: Value = resp.json().await.unwrap_or(Value::Null);
-            let tag = val
-                .get("tag_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let tag = val.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let release_url = val
                 .get("html_url")
                 .and_then(|v| v.as_str())
@@ -317,11 +866,7 @@ async fn check_updates() -> UpdateInfo {
 
             let mut download_url = release_url.clone();
             if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
-                let wanted_ext = if cfg!(target_os = "windows") {
-                    ".exe"
-                } else {
-                    ".AppImage"
-                };
+                let wanted_ext = if cfg!(target_os = "windows") { ".exe" } else { ".AppImage" };
                 for a in assets {
                     let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     if name.ends_with(wanted_ext) {
@@ -357,7 +902,7 @@ async fn check_updates() -> UpdateInfo {
             has_update: false,
             download_url: String::new(),
             release_url: format!("https://github.com/{}/releases", GITHUB_REPO),
-            message: format!("Не удалось проверить обновления: {}", e),
+            message: format!("Ошибка сети: {}", e),
         },
     }
 }
@@ -371,28 +916,12 @@ fn open_external_url(url: String) -> Result<(), String> {
     if trimmed.chars().any(|c| matches!(c, '&' | '|' | ';' | '"' | '\n' | '\r')) {
         return Err("Недопустимые символы в ссылке".to_string());
     }
-
     #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
+    std::process::Command::new("cmd").args(["/C", "start", "", trimmed]).spawn().map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(trimmed)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
+    std::process::Command::new("xdg-open").arg(trimmed).spawn().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(trimmed)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
+    std::process::Command::new("open").arg(trimmed).spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -401,26 +930,44 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_system_info,
-            test_api_endpoint,
-            chat_complete,
+            list_scenarios,
+            save_scenario,
+            delete_scenario,
+            list_runs,
+            set_quiet_mode,
+            stop_current_run,
+            run_scenario_now,
+            check_proxy_ip,
             open_rui_web_window,
             check_updates,
             open_external_url
         ])
         .setup(|app| {
+            let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let app_state = AppState::load(data_dir);
+            app.manage(app_state.clone());
+            start_scheduler(app_state);
+
             let open_i = MenuItem::with_id(app, "open", "Открыть Rui Desktop", true, None::<&str>)?;
+            let web_i = MenuItem::with_id(app, "web", "Открыть чат Rui", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&open_i, &web_i, &quit_i])?;
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Rui Desktop — Агент готов")
+                .tooltip("Rui Desktop v0.3 — Агент готов")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
+                    }
+                    "web" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = open_rui_web_window(handle, "https://disquisitive.duckdns.org:48721".to_string()).await;
+                        });
                     }
                     "quit" => app.exit(0),
                     _ => {}
