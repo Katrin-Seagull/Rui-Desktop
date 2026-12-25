@@ -1,12 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Rui Desktop unified window and remote Rui UI",
-  "windows": ["main"],
+  "description": "Default capability for Rui Desktop unified window, remote Rui UI and AI-hub window",
+  "windows": ["main", "hub"],
   "remote": {
     "urls": [
       "https://disquisitive.duckdns.org:48721/*",
-      "https://192.168.1.193:8090/*"
+      "https://192.168.1.193:8090/*",
+      "https://disquisitive.duckdns.org:8093/*",
+      "https://192.168.1.193:8093/*"
     ]
   },
   "permissions": [

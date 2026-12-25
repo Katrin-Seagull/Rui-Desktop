@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, State, WindowEvent,
+    Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 const GITHUB_REPO: &str = "Katrin-Seagull/Rui-Desktop";
+const DEFAULT_HUB_URL: &str = "https://disquisitive.duckdns.org:8093/hub/ui/";
 const DEFAULT_STOP_WORDS: &str = "ставк, букмекер, бк, кэф, коэф, каппер, валуй, +value, выгодн, прибыл, доход, выигр, прогруз, гарант, roi, фора, тб, тм, пари";
 
 #[derive(Serialize)]
@@ -920,6 +921,36 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Открывает (или фокусирует) отдельное окно «ИИ-хаб» — P0-этап 3 «Личного ИИ-хаба».
+/// Окно изолировано от Rui: свой origin, свой localStorage (сессия хаба не пересекается).
+#[tauri::command]
+fn open_hub(app: tauri::AppHandle, url: Option<String>) -> Result<(), String> {
+    let target = url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| DEFAULT_HUB_URL.to_string());
+    if !(target.starts_with("https://") || target.starts_with("http://")) {
+        return Err("Разрешены только ссылки http/https".to_string());
+    }
+    if let Some(w) = app.get_webview_window("hub") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let parsed = target
+        .parse()
+        .map_err(|e| format!("Некорректный URL: {}", e))?;
+    let win = WebviewWindowBuilder::new(&app, "hub", WebviewUrl::External(parsed))
+        .title("ИИ-хаб")
+        .inner_size(1100.0, 760.0)
+        .min_inner_size(480.0, 560.0)
+        .build()
+        .map_err(|e| format!("Не удалось создать окно хаба: {}", e))?;
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -935,7 +966,8 @@ pub fn run() {
             check_proxy_ip,
             check_server_health,
             check_updates,
-            open_external_url
+            open_external_url,
+            open_hub
         ])
         .setup(|app| {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -944,8 +976,9 @@ pub fn run() {
             start_scheduler(app_state);
 
             let open_i = MenuItem::with_id(app, "open", "Открыть Rui Desktop", true, None::<&str>)?;
+            let hub_i = MenuItem::with_id(app, "open_hub", "Открыть ИИ-хаб", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&open_i, &hub_i, &quit_i])?;
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
@@ -956,6 +989,9 @@ pub fn run() {
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
+                    }
+                    "open_hub" => {
+                        let _ = open_hub(app.clone(), None);
                     }
                     "quit" => app.exit(0),
                     _ => {}
