@@ -5,19 +5,27 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 // P3.5: sidecar харнесса rui-harness (панель «Руки»). Модуль не зависит от
 // Tauri-runtime: one-shot CLI-команды + юнит-тесты (cargo test).
 mod sidecar;
+
+// P4: встроенный апдейтер (tauri-plugin-updater). Чистая логика (конфиг-гейты,
+// проценты прогресса, маппинг ошибок) — в модуле `updater` (без Tauri-зависимостей,
+// standalone-тесты /tmp/updater-check). Команды-обёртки для UI — ниже, в секции
+// «P4: встроенный апдейтер». Имена команд и формат событий прогресса зафиксированы
+// в docs/Обновления P4.md — UI-обвязка (кнопка/статус-строка) добавляется по этому
+// документу отдельно.
+mod updater;
 
 const GITHUB_REPO: &str = "Katrin-Seagull/Rui-Desktop";
 const DEFAULT_HUB_URL: &str = "https://disquisitive.duckdns.org:8093/hub/ui/";
@@ -1027,9 +1035,320 @@ fn open_hands(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ===== P4: встроенный апдейтер (tauri-plugin-updater) =====
+//
+// Паттерн — как у DSH (electron-updater): автопроверка фида при старте + по
+// кнопке → скачивание с прогрессом → проверка minisign-подписи → установка →
+// рестарт. Аналог в Tauri v2: плагин tauri-plugin-updater, статический фид
+// latest.json в GitHub Releases публичного репо Katrin-Seagull/Rui-Desktop.
+//
+// Конфиг (endpoint/pubkey) живёт в tauri.conf.json → plugins.updater и читается
+// из собранного в бинарник конфига (app.config().plugins) — единый источник
+// истины для плагина и для статус-команды. До подстановки настоящего pubkey
+// апдейтер честно выключен: configured=false с причиной «подпись не настроена»
+// (см. updater::updater_configured и docs/Обновления P4.md).
+//
+// Команды для UI (invoke):
+//   update_check_status() → UpdateStatus
+//   update_check()        → UpdateCheckResult (сохраняет найденное обновление)
+//   update_download()     → {ok, version, sizeBytes} (события прогресса)
+//   update_install()      → {ok, version, message} (Windows: инсталлятор + рестарт)
+// События (listen):
+//   "updater://progress"      — {phase, version, receivedBytes, totalBytes, percent?}
+//   "updater://startup-check" — UpdateCheckResult (автопроверка при старте)
+
+/// Канал обновлений v1: один stable-фид (latest.json GitHub Releases).
+const UPDATER_CHANNEL: &str = "stable";
+/// Фолбэк endpoint'а, если plugins.updater.endpoints отсутствует в конфиге.
+const UPDATER_ENDPOINT_FALLBACK: &str =
+    "https://github.com/Katrin-Seagull/Rui-Desktop/releases/latest/download/latest.json";
+
+/// Отложенное состояние апдейтера: найденное обновление и скачанные байты
+/// между командами update_check → update_download → update_install.
+#[derive(Default)]
+struct PendingUpdate {
+    update: Option<tauri_plugin_updater::Update>,
+    bytes: Option<Vec<u8>>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UpdateStatus {
+    configured: bool,
+    reason: Option<String>,
+    current_version: String,
+    channel: &'static str,
+    endpoint: String,
+    pubkey_present: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UpdateCheckResult {
+    ok: bool,
+    available: bool,
+    current_version: String,
+    version: Option<String>,
+    notes: Option<String>,
+    pub_date: Option<String>,
+    message: String,
+    error: Option<String>,
+    pubkey_configured: bool,
+}
+
+/// Читает plugins.updater.{endpoints[0], pubkey} из tauri.conf.json,
+/// собранного в бинарник через tauri::generate_context!().
+fn read_updater_config(app: &tauri::AppHandle) -> (String, String) {
+    let plugins = &app.config().plugins.0;
+    let cfg = plugins.get("updater");
+    let endpoint = cfg
+        .and_then(|c| c.get("endpoints"))
+        .and_then(|e| e.get(0))
+        .and_then(|v| v.as_str())
+        .unwrap_or(UPDATER_ENDPOINT_FALLBACK)
+        .to_string();
+    let pubkey = cfg
+        .and_then(|c| c.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    (endpoint, pubkey)
+}
+
+/// Общая проверка: плагин-апдейтер → check() → нормализованный результат для UI.
+/// Возвращает (результат, найденное обновление для отложенной установки).
+/// Ошибки честные: «подпись не настроена» (до подстановки pubkey),
+/// «фид недоступен» (сеть/404/нет записи платформы).
+async fn run_update_check(
+    app: &tauri::AppHandle,
+) -> (UpdateCheckResult, Option<tauri_plugin_updater::Update>) {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let (endpoint, pubkey) = read_updater_config(app);
+    let (configured, reason) = updater::updater_configured(&endpoint, &pubkey);
+    let pubkey_configured = !updater::pubkey_is_placeholder(&pubkey);
+
+    let mut res = UpdateCheckResult {
+        ok: false,
+        available: false,
+        current_version: current.clone(),
+        version: None,
+        notes: None,
+        pub_date: None,
+        message: String::new(),
+        error: None,
+        pubkey_configured,
+    };
+
+    // Без настроенного pubkey смысла в check'е нет: установка всё равно
+    // упадёт на проверке подписи. Честно сообщаем причину, не притворяемся,
+    // что апдейтер работает.
+    if !configured {
+        res.message = reason.unwrap_or_else(|| "апдейтер не настроен".to_string());
+        res.error = Some(res.message.clone());
+        return (res, None);
+    }
+
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => {
+            res.message = format!("Апдейтер недоступен: {e}");
+            res.error = Some(res.message.clone());
+            return (res, None);
+        }
+    };
+    match updater.check().await {
+        Ok(Some(update)) => {
+            res.ok = true;
+            res.available = true;
+            res.version = Some(update.version.clone());
+            res.notes = update.body.clone();
+            res.pub_date = update.date.map(|d| d.to_string());
+            res.message = format!(
+                "Доступно обновление v{} (сейчас v{})",
+                update.version, update.current_version
+            );
+            (res, Some(update))
+        }
+        Ok(None) => {
+            res.ok = true;
+            res.message = format!("Установлена последняя версия v{current}");
+            (res, None)
+        }
+        Err(e) => {
+            res.message = updater::map_updater_error(&e.to_string());
+            res.error = Some(e.to_string());
+            (res, None)
+        }
+    }
+}
+
+/// Статус апдейтера для UI: настроен ли (endpoint https + настоящий pubkey),
+/// текущая версия, канал, endpoint. До подстановки pubkey — configured=false
+/// с причиной, а не «всё хорошо».
+#[tauri::command]
+fn update_check_status(app: tauri::AppHandle) -> UpdateStatus {
+    let (endpoint, pubkey) = read_updater_config(&app);
+    let (configured, reason) = updater::updater_configured(&endpoint, &pubkey);
+    UpdateStatus {
+        configured,
+        reason,
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        channel: UPDATER_CHANNEL,
+        endpoint,
+        pubkey_present: !updater::pubkey_is_placeholder(&pubkey),
+    }
+}
+
+/// Проверка обновлений по кнопке (и автопроверка при старте). Найденное
+/// обновление сохраняется в состоянии для последующих download/install.
+#[tauri::command]
+async fn update_check(
+    app: tauri::AppHandle,
+    pending: tauri::State<'_, Mutex<PendingUpdate>>,
+) -> UpdateCheckResult {
+    let (res, update) = run_update_check(&app).await;
+    if let Ok(mut g) = pending.lock() {
+        g.update = update;
+        g.bytes = None;
+    }
+    res
+}
+
+/// Скачивание обновления в кэш с прогрессом. Событие "updater://progress"
+/// эмитится на app_handle: {phase, version, receivedBytes, totalBytes, percent?},
+/// фазы: started → progress* → downloaded → cached.
+#[tauri::command]
+async fn update_download(
+    app: tauri::AppHandle,
+    pending: tauri::State<'_, Mutex<PendingUpdate>>,
+) -> Result<serde_json::Value, String> {
+    let update = {
+        let g = pending
+            .lock()
+            .map_err(|_| "внутренняя ошибка состояния апдейтера".to_string())?;
+        g.update.clone().ok_or_else(|| {
+            "Сначала выполните проверку обновлений (update_check)".to_string()
+        })?
+    };
+    let version = update.version.clone();
+
+    let _ = app.emit(
+        "updater://progress",
+        serde_json::json!({
+            "phase": "started",
+            "version": version,
+            "receivedBytes": 0_u64,
+            "totalBytes": serde_json::Value::Null,
+        }),
+    );
+
+    let received = Arc::new(AtomicU64::new(0));
+    let handle = app.clone();
+    let r_cb = received.clone();
+    let v_cb_progress = version.clone();
+    let v_cb_done = version.clone();
+    let bytes = update
+        .download(
+            move |chunk_len: usize, total: Option<u64>| {
+                let got = r_cb.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
+                let _ = handle.emit(
+                    "updater://progress",
+                    serde_json::json!({
+                        "phase": "progress",
+                        "version": v_cb_progress,
+                        "receivedBytes": got,
+                        "totalBytes": total,
+                        "percent": updater::progress_percent(got, total),
+                    }),
+                );
+            },
+            move || {
+                let got = received.load(Ordering::Relaxed);
+                let _ = handle.emit(
+                    "updater://progress",
+                    serde_json::json!({
+                        "phase": "downloaded",
+                        "version": v_cb_done,
+                        "receivedBytes": got,
+                        "totalBytes": serde_json::Value::Null,
+                    }),
+                );
+            },
+        )
+        .await
+        .map_err(|e| updater::map_updater_error(&e.to_string()))?;
+
+    let size = bytes.len() as u64;
+    {
+        let mut g = pending
+            .lock()
+            .map_err(|_| "внутренняя ошибка состояния апдейтера".to_string())?;
+        g.bytes = Some(bytes);
+    }
+    let _ = app.emit(
+        "updater://progress",
+        serde_json::json!({
+            "phase": "cached",
+            "version": version,
+            "receivedBytes": size,
+            "totalBytes": size,
+        }),
+    );
+    Ok(serde_json::json!({ "ok": true, "version": version, "sizeBytes": size }))
+}
+
+/// Установка скачанного обновления (подпись проверяется плагином внутри
+/// download/install — minisign обязателен, отключить нельзя).
+/// На Windows: install() запускает NSIS-инсталлятор и завершает процесс
+/// приложения; restart_after_install=true по умолчанию → приложение
+/// перезапустится само после установки. На Linux: заменяется AppImage,
+/// перезапуск — вручную.
+#[tauri::command]
+async fn update_install(
+    app: tauri::AppHandle,
+    pending: tauri::State<'_, Mutex<PendingUpdate>>,
+) -> Result<serde_json::Value, String> {
+    let (update, bytes) = {
+        let mut g = pending
+            .lock()
+            .map_err(|_| "внутренняя ошибка состояния апдейтера".to_string())?;
+        let update = g
+            .update
+            .take()
+            .ok_or_else(|| "Нет обновления: сначала update_check".to_string())?;
+        let bytes = g
+            .bytes
+            .take()
+            .ok_or_else(|| "Нет кэша обновления: сначала update_download".to_string())?;
+        (update, bytes)
+    };
+    let version = update.version.clone();
+    let _ = app.emit(
+        "updater://progress",
+        serde_json::json!({
+            "phase": "installing",
+            "version": version,
+            "receivedBytes": 0_u64,
+            "totalBytes": serde_json::Value::Null,
+        }),
+    );
+    update
+        .install(&bytes)
+        .await
+        .map_err(|e| updater::map_updater_error(&e.to_string()))?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "version": version,
+        "message": "Установка запущена; приложение перезапустится после завершения инсталлятора"
+    }))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Mutex::new(PendingUpdate::default()))
         .invoke_handler(tauri::generate_handler![
             get_system_info,
             list_scenarios,
@@ -1050,7 +1369,11 @@ pub fn run() {
             harness_status,
             harness_reindex,
             harness_memory_list,
-            open_hands
+            open_hands,
+            update_check_status,
+            update_check,
+            update_download,
+            update_install
         ])
         .setup(|app| {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -1064,6 +1387,20 @@ pub fn run() {
             tauri::async_runtime::spawn_blocking(move || {
                 let _ = sidecar_bg.sidecar.start();
             });
+
+            // P4: автопроверка обновлений при старте (паттерн DSH): через 5 секунд
+            // после запуска один раз проверяем фид и публикуем результат событием
+            // "updater://startup-check" (тот же формат, что у update_check()).
+            // Ошибка фида не блокирует приложение и не логируется как крах —
+            // UI покажет статус по событию; повторная проверка — по кнопке.
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let (res, _) = run_update_check(&handle).await;
+                    let _ = handle.emit("updater://startup-check", &res);
+                });
+            }
 
             let open_i = MenuItem::with_id(app, "open", "Открыть Rui Desktop", true, None::<&str>)?;
             let hands_i = MenuItem::with_id(app, "open_hands", "Руки", true, None::<&str>)?;

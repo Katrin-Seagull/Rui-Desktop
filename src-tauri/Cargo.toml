@@ -20,3 +20,10 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tokio = { version = "1", features = ["time", "sync"] }
 chrono = { version = "0.4", features = ["clock"] }
 regex = "1"
+# P4: встроенный апдейтер (паттерн DSH electron-updater → Tauri-аналог).
+# Версия 2.x (стабильная на момент правки — 2.14.1); endpoint/pubkey — в
+# tauri.conf.json → plugins.updater. Дефолтные фичи плагина: rustls-tls,
+# system-proxy, zip (артефакты .nsis.zip). Минимальная версия Rust — 1.90
+# (метаданные crates.io); страница доки Tauri для последней версии плагина
+# указывает 1.94 — CI ставит stable, так что оба требования покрыты.
+tauri-plugin-updater = "2"

@@ -3,7 +3,16 @@ name: Build & Release Rui Desktop
 on:
   push:
     branches: [ main ]
+    # P4: апдейтер-релизы (latest.json + подписанные артефакты) собираются
+    # ТОЛЬКО по тегам v* (или workflow_dispatch с указанным тегом) — см. джоб
+    # release-updater ниже. Обычные push в main ничего не активируют.
+    tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег релиза для апдейтер-сборки (например v0.5.0). Пусто = обычная сборка main.'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -94,3 +103,85 @@ jobs:
               --notes "Установщик Windows (Rui-Desktop-Setup.exe), портативная версия (Rui-Desktop-Windows-Portable.zip) и сборки Linux." \
               --latest
           fi
+
+  # ===== P4: апдейтер-релиз (latest.json + подписанные артефакты) =====
+  #
+  # Активируется ТОЛЬКО при push тега v* или workflow_dispatch с непустым tag.
+  # Обычные push в main этот джоб не запускают (if ниже) — поведение main не
+  # меняется. Публикует в GitHub Releases: установщики, .sig-подписи (minisign)
+  # и latest.json — фид для встроенного апдейтера приложения.
+  #
+  # Требует секрет TAURI_SIGNING_PRIVATE_KEY (приватный minisign-ключ; пароль —
+  # опциональный секрет TAURI_SIGNING_PRIVATE_KEY_PASSWORD). БЕЗ секрета джоб
+  # честно падает с понятным сообщением в логе — не тихий фейк.
+  # Пошаговая инструкция для Екатерины: docs/Обновления P4.md.
+  release-updater:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: "--bundles nsis"
+          - platform: ubuntu-22.04
+            args: "--bundles appimage"
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Проверить секрет подписи (TAURI_SIGNING_PRIVATE_KEY)
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Секрет TAURI_SIGNING_PRIVATE_KEY не задан — апдейтер-сборка невозможна."
+            echo "Порядок действий (docs/Обновления P4.md):"
+            echo "  1. Сгенерировать пару ключей minisign: cargo tauri signer generate -w ~/.tauri/rui-desktop.key"
+            echo "  2. Публичный ключ — в src-tauri/tauri.conf.json → plugins.updater.pubkey (заменить плейсхолдер)."
+            echo "  3. Приватный ключ — в GitHub Secrets репозитория (Settings → Secrets and variables → Actions,"
+            echo "     имя TAURI_SIGNING_PRIVATE_KEY; пароль, если задавали, — TAURI_SIGNING_PRIVATE_KEY_PASSWORD)."
+            echo "  4. Повторить push тега или workflow_dispatch с тегом."
+            exit 1
+          fi
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      # createUpdaterArtifacts не включаем в tauri.conf.json насовсем: обычные
+      # сборки main идут без приватного ключа и не должны от этого падать.
+      # Включаем только здесь, через --config override (CLI мержит JSON).
+      - name: Config override (создавать updater-артефакты .sig)
+        shell: bash
+        run: printf '%s' '{"bundle":{"createUpdaterArtifacts":true}}' > updater-config.json
+
+      - name: Build Tauri app (updater artifacts + latest.json)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: ${{ matrix.args }} --config updater-config.json
+          tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          releaseName: Rui Desktop ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          releaseBody: 'Релиз для встроенного апдейтера: установщики, подписанные артефакты (.sig) и latest.json.'
+          # latest.json генерируется action'ом из собранных артефактов
+          # (uploadUpdaterJson по умолчанию true); для Windows — NSIS-вариант.
+          updaterJsonPreferNsis: true
+          uploadUpdaterJson: true
+          uploadUpdaterSignatures: true
