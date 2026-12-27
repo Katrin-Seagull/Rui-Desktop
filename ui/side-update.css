@@ -1,0 +1,217 @@
+/* side-update.css — стили сайд-кнопки обновлений P4 (Rui Desktop).
+   Палитра и типографика — как в hands.html/updater.css/voice.css (те же
+   CSS-переменные :root с фолбэками, чтобы файл жил и сам по себе).
+   Сайд-кнопка — фиксированная вертикальная полоса у правого края, по вертикали
+   по центру. States: скрыта / есть обновление (pulse+бейдж) / скачивается
+   (прогресс-кольцо) / готово / нейтральна (ошибка фида, без мигания).
+   Адаптив: минимальная ширина окна 420px (min_inner_size в lib.rs) — на маленьких
+   экранах кнопка уже, поповер на всю ширину с отступами. */
+
+/* --- контейнер сайд-кнопки (фикс у правого края, по центру по вертикали) --- */
+.su-side {
+  position: fixed;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.su-side.su-hidden { display: none; }
+
+/* --- сама кнопка: вертикальная полоса --- */
+.su-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 7px 10px;
+  border: 1px solid var(--border, #3c4043);
+  border-right: none;
+  border-radius: 12px 0 0 12px;
+  background: var(--panel, #1e1f20);
+  color: var(--text, #e3e3e3);
+  cursor: pointer;
+  box-shadow: -2px 2px 12px rgba(0, 0, 0, 0.35);
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.su-btn:hover { border-color: var(--blue, #2f81f7); background: var(--panel2, #232426); }
+.su-btn:focus-visible { outline: 2px solid var(--blue, #2f81f7); outline-offset: 2px; }
+
+/* Иконка ⟳ (видна когда не идёт скачивание) */
+.su-icon { font-size: 17px; line-height: 1; }
+
+/* Вертикальная подпись «Обновление» */
+.su-label {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  transform: rotate(180deg);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--muted, #9aa0a6);
+  user-select: none;
+}
+.su-btn:hover .su-label { color: var(--text, #e3e3e3); }
+
+/* Бейдж с номером версии (когда есть обновление / готово к установке) */
+.su-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: var(--blue, #2f81f7);
+  color: #fff;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.su-badge.su-hidden { display: none; }
+
+/* --- прогресс-кольцо (видна только во время скачивания) --- */
+.su-ring {
+  display: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  /* conic-gradient: заполнение = --su-pct процентов; остальное — серый трек */
+  background: conic-gradient(
+    var(--blue, #2f81f7) calc(var(--su-pct, 0) * 1%),
+    var(--panel2, #232426) 0
+  );
+  align-items: center;
+  justify-content: center;
+}
+.su-ring-hole {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--panel, #1e1f20);
+}
+/* Во время скачивания показываем кольцо вместо иконки */
+.su-btn.su-busy .su-ring { display: flex; }
+.su-btn.su-busy .su-icon { display: none; }
+/* Индикатор-вращение, когда общий размер неизвестен */
+.su-ring.su-ring-indet {
+  background: conic-gradient(var(--blue, #2f81f7) 0deg 100deg, var(--panel2, #232426) 100deg 360deg);
+  animation: su-spin 0.9s linear infinite;
+}
+@keyframes su-spin { to { transform: rotate(360deg); } }
+
+/* --- состояние «есть обновление»: подсветка pulse/glow + значок --- */
+.su-btn.su-pulse {
+  border-color: var(--blue, #2f81f7);
+  background: #1c2d4a;
+  animation: su-glow 1.8s ease-in-out infinite;
+}
+.su-btn.su-pulse .su-label { color: var(--text, #e3e3e3); }
+.su-btn.su-pulse .su-icon { color: var(--blue, #2f81f7); }
+@keyframes su-glow {
+  0%, 100% { box-shadow: -2px 2px 12px rgba(0, 0, 0, 0.35), 0 0 0 0 rgba(47, 129, 247, 0.55); }
+  50% { box-shadow: -2px 2px 12px rgba(0, 0, 0, 0.35), 0 0 14px 3px rgba(47, 129, 247, 0.55); }
+}
+
+/* --- состояние «готово к установке»: спокойная зелёная рамка --- */
+.su-btn.su-ready { border-color: #2ea04366; background: #12261a; }
+.su-btn.su-ready .su-icon { color: #7ee2a8; }
+.su-btn.su-ready .su-badge { background: #2ea043; }
+
+/* --- нейтральное состояние (ошибка фида): без мигания, приглушённая --- */
+.su-btn.su-neutral { opacity: 0.85; }
+.su-btn.su-neutral .su-icon { color: var(--muted, #9aa0a6); }
+
+/* --- поповер действий --- */
+.su-pop {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(330px, calc(100vw - 80px));
+  max-height: 70vh;
+  overflow-y: auto;
+  background: var(--panel, #1e1f20);
+  border: 1px solid var(--border, #3c4043);
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  color: var(--text, #e3e3e3);
+}
+.su-pop.su-hidden { display: none; }
+
+.su-pop-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.su-pop-title { font-size: 14px; font-weight: 700; flex: 1; }
+.su-pop-close {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #3c4043);
+  background: transparent;
+  color: var(--muted, #9aa0a6);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1.2;
+}
+.su-pop-close:hover { color: var(--text, #e3e3e3); border-color: var(--blue, #2f81f7); }
+
+.su-pop-sub { font-size: 12.5px; color: var(--muted, #9aa0a6); margin-bottom: 8px; line-height: 1.45; }
+.su-pop-err {
+  background: #2d1416;
+  border: 1px solid var(--red, #f85149);
+  color: #ffb4ab;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+.su-pop-notes {
+  background: var(--bg, #131314);
+  border: 1px solid var(--border, #3c4043);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+.su-pop-note { font-size: 12px; color: var(--muted, #9aa0a6); margin-bottom: 8px; line-height: 1.45; }
+
+.su-pop-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.su-pop-btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #3c4043);
+  background: var(--panel, #1e1f20);
+  color: var(--text, #e3e3e3);
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 13px;
+}
+.su-pop-btn:hover:not(:disabled) { border-color: var(--blue, #2f81f7); }
+.su-pop-btn:disabled { opacity: 0.5; cursor: default; }
+.su-pop-btn-primary { background: var(--blue, #2f81f7); border-color: var(--blue, #2f81f7); color: #fff; }
+
+/* --- адаптив: маленькое окно (min 420px по lib.rs) --- */
+@media (max-width: 520px) {
+  .su-btn { padding: 10px 5px 8px; gap: 5px; }
+  .su-label { font-size: 10.5px; }
+  .su-pop {
+    right: auto;
+    left: 8px;
+    top: auto;
+    bottom: 8px;
+    transform: none;
+    width: calc(100vw - 16px);
+    max-height: 60vh;
+  }
+  .su-pop-actions { flex-direction: column; }
+  .su-pop-actions .su-pop-btn { width: 100%; }
+}
+
+/* --- уважение к prefers-reduced-motion: убираем pulse/вращение --- */
+@media (prefers-reduced-motion: reduce) {
+  .su-btn.su-pulse { animation: none; box-shadow: -2px 2px 12px rgba(0, 0, 0, 0.35), 0 0 0 2px var(--blue, #2f81f7); }
+  .su-ring.su-ring-indet { animation: none; }
+}

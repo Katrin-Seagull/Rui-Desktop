@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="voice.css" />
   <!-- P4: стили карточки «Обновления» и баннера startup-check -->
   <link rel="stylesheet" href="updater.css" />
+  <!-- P4: стили сайд-кнопки обновлений (side-update.css) -->
+  <link rel="stylesheet" href="side-update.css" />
   <style>
     :root { --bg:#131314; --panel:#1e1f20; --panel2:#232426; --border:#3c4043; --text:#e3e3e3; --muted:#9aa0a6; --blue:#2f81f7; --green:#3fb950; --red:#f85149; --yellow:#d29922; }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
@@ -323,6 +325,8 @@
   <script type="module" src="voice.js"></script>
   <!-- P4: модуль встроенного апдейтера (ES module; чистая логика — updater-logic.mjs,
        мост к Rust — тот же паттерн, что выше: window.__TAURI__.core.invoke) -->
+  <!-- P4: модуль сайд-кнопки обновлений (сайд-сигнал поверх карточки «Обновления») -->
+  <script type="module" src="side-update.js"></script>
   <script type="module" src="updater.js"></script>
   <script>
     // Честный фолбэк (паттерн btn-voice выше): если модуль апдейтера не загрузился,
