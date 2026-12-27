@@ -7,7 +7,9 @@
 // Покрывает: ресемпл PCM16, base64-кодеки, VAD-машину (тишина/речь/пауза/короткая
 // реплика/гистерезис/частичные кадры), плеер-планировщик (последовательность,
 // interrupt-очистка, пропуск устаревших чанков, отмена реплики, прогресс фраз),
-// стейт-машину разговора, backoff, нарезку чанков, тексты ошибок сервера.
+// ветку неизвестного итога totalSentences=-1/отсутствует (контракт 467480b,
+// стриминг) + текст прогресса «фраза N» без знаменателя, стейт-машину разговора,
+// backoff, нарезку чанков, тексты ошибок сервера.
 
 import {
   resamplePcm16,
@@ -22,6 +24,7 @@ import {
   backoffDelay,
   splitChunks,
   serverErrorText,
+  formatSpeakingProgress,
 } from "../ui/voice-logic.mjs";
 
 // --- минимальный тест-харнесс (без node:test, чтобы работать на любом node >= 18) ---
@@ -405,6 +408,69 @@ test("planner: прогресс фраз (setTotal + doneSentences)", () => {
   assertEq(prog.currentSentence, 2, "текущая фраза 2 (третья)");
 });
 
+// --- ветка 467480b: totalSentences = -1 / отсутствует при стриминге ---
+
+test("planner: setTotal(-1) — итог неизвестен, progress.totalSentences = null", () => {
+  const p = new PlayerPlanner();
+  p.setTotal("u1", -1);
+  p.enqueue({ utteranceId: "u1", sentenceIndex: 0, pcm: new Int16Array([1]) });
+  p.enqueue({ utteranceId: "u1", sentenceIndex: 1, pcm: new Int16Array([2]) });
+  const prog = p.progress();
+  assertEq(prog.totalSentences, null, "-1 нормализуется в null (итог неизвестен), а не в 0 и не в -1");
+  assertEq(prog.doneSentences, 0);
+  assertEq(prog.currentSentence, 0);
+  p.next();
+  p.onEnded();
+  const prog2 = p.progress();
+  assertEq(prog2.totalSentences, null, "после завершения фразы итог всё ещё неизвестен");
+  assertEq(prog2.doneSentences, 1);
+});
+
+test("planner: setTotal не вызывался — totalSentences = null", () => {
+  const p = new PlayerPlanner();
+  p.enqueue({ utteranceId: "u1", sentenceIndex: 0, pcm: new Int16Array([1]) });
+  const prog = p.progress();
+  assertEq(prog.totalSentences, null, "без setTotal итог неизвестен");
+  assertEq(prog.currentSentence, 0);
+});
+
+test("planner: после -1 пришёл известный итог — перезапись", () => {
+  const p = new PlayerPlanner();
+  p.setTotal("u1", -1);
+  p.enqueue({ utteranceId: "u1", sentenceIndex: 0, pcm: new Int16Array([1]) });
+  assertEq(p.progress().totalSentences, null, "сначала итог неизвестен");
+  p.setTotal("u1", 4); // будущий контракт: сервер дослал известный итог
+  const prog = p.progress();
+  assertEq(prog.totalSentences, 4, "известный итог перезаписывает неизвестный");
+});
+
+test("planner: setTotal(0) — валидный ноль сохраняется (не смешивать с неизвестным)", () => {
+  const p = new PlayerPlanner();
+  p.setTotal("u1", 0);
+  p.enqueue({ utteranceId: "u1", sentenceIndex: 0, pcm: new Int16Array([1]) });
+  const prog = p.progress();
+  assertEq(prog.totalSentences, 0, "ноль — валидное значение, не null");
+});
+
+test("formatSpeakingProgress: известный итог — «фраза N из M»", () => {
+  assertEq(formatSpeakingProgress({ totalSentences: 5, currentSentence: 1, doneSentences: 1 }), "фраза 2 из 5");
+  assertEq(formatSpeakingProgress({ totalSentences: 5, currentSentence: 0, doneSentences: 0 }), "фраза 1 из 5");
+  assertEq(formatSpeakingProgress({ totalSentences: 3, currentSentence: 2, doneSentences: 2 }), "фраза 3 из 3");
+});
+
+test("formatSpeakingProgress: итог неизвестен (null) — «фраза N» БЕЗ знаменателя", () => {
+  // Ветка 467480b: не «фраза 2 из -1», не «фраза 2 из null», не пустота.
+  assertEq(formatSpeakingProgress({ totalSentences: null, currentSentence: 1, doneSentences: 1 }), "фраза 2");
+  assertEq(formatSpeakingProgress({ totalSentences: null, currentSentence: -1, doneSentences: 0 }), "фраза 1");
+  assertEq(formatSpeakingProgress({ totalSentences: null, currentSentence: -1, doneSentences: 3 }), "фраза 4");
+});
+
+test("formatSpeakingProgress: крайние случаи — null-прогресс, ноль, за скопом", () => {
+  assertEq(formatSpeakingProgress(null), null, "плеер пуст — текста нет");
+  assertEq(formatSpeakingProgress({ totalSentences: 0, currentSentence: -1, doneSentences: 0 }), "фраза 1", "ноль — без знаменателя");
+  assertEq(formatSpeakingProgress({ totalSentences: 2, currentSentence: 5, doneSentences: 2 }), "фраза 2 из 2", "за скопом — клампим");
+});
+
 test("planner: progress() без реплик — null; reset() очищает всё", () => {
   const p = new PlayerPlanner();
   assertEq(p.progress(), null);
@@ -475,6 +541,14 @@ test("state: error → retry → connecting → fail → error (цикл пер�
   assertEq(s, "error");
   s = voiceTransition(s, "stop").state;
   assertEq(s, "idle");
+});
+
+test("state: tts_chunk из listening разрешён (стриминг с неизвестным итогом, 467480b)", () => {
+  // Фолбэк «очередь опустела» вернул статус в listening, а сервер дослал чанк —
+  // статус честно возвращается в speaking.
+  const r = voiceTransition("listening", "tts_chunk");
+  assert(r.ok, "tts_chunk из listening должен быть разрешён");
+  assertEq(r.state, "speaking");
 });
 
 test("state: ConversationStateMachine ведёт историю", () => {

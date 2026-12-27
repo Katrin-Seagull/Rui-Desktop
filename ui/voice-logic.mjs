@@ -277,10 +277,18 @@ export class PlayerPlanner {
     this.done = new Set(); // "utteranceId:sentenceIndex" завершённых фраз
   }
 
-  /** Учёт общего числа фраз реплики (из tts_begin). */
+  /**
+   * Учёт общего числа фраз реплики (из tts_begin).
+   * Отклонение контракта 467480b (agent-16): при стриминге totalSentences может
+   * приходить как -1 — итоговое число предложений LLM-стрима неизвестно до конца
+   * стрима. Отрицательное значение сохраняем как «итог неизвестен» (-1), а не
+   * подменяем нулём: progress() для неизвестного итога вернёт null, и UI честно
+   * покажет «фраза N» без знаменателя (см. formatSpeakingProgress).
+   */
   setTotal(utteranceId, totalSentences) {
     if (!utteranceId) return;
-    this.totals.set(utteranceId, Math.max(0, totalSentences | 0));
+    const t = totalSentences | 0;
+    this.totals.set(utteranceId, t < 0 ? -1 : t);
   }
 
   /**
@@ -384,7 +392,10 @@ export class PlayerPlanner {
         : -1;
     return {
       utteranceId,
-      totalSentences: total != null ? total : null,
+      // -1 («итог неизвестен», стриминг) нормализуем в null — так же, как если
+      // бы setTotal не вызывался вовсе. Знаменатель «из N» рисуется только при
+      // известном N >= 1.
+      totalSentences: total != null && total >= 0 ? total : null,
       doneSentences: doneCount,
       currentSentence,
     };
@@ -399,6 +410,26 @@ export class PlayerPlanner {
     this.totals.clear();
     this.done.clear();
   }
+}
+
+/**
+ * Текст прогресса фраз для статус-линии («Говорит… · фраза 2 из 5»).
+ *
+ * Честно обрабатывает неизвестный итог: totalSentences === null (плеер вернул
+ * null для -1/отсутствия — отклонение контракта 467480b, стриминг) → «фраза N»
+ * БЕЗ общего знаменателя. Не «фраза 2 из -1», не пустота. Когда итог станет
+ * известен (будущий контракт) — полный прогресс «фраза N из M».
+ *
+ * @param {{totalSentences:number|null, currentSentence:number, doneSentences:number}|null} prog
+ * @returns {string|null} null — если прогресса нет вовсе (плеер пуст)
+ */
+export function formatSpeakingProgress(prog) {
+  if (!prog) return null;
+  const cur = prog.currentSentence >= 0 ? prog.currentSentence : prog.doneSentences;
+  if (prog.totalSentences != null && prog.totalSentences > 0) {
+    return "фраза " + Math.min(cur + 1, prog.totalSentences) + " из " + prog.totalSentences;
+  }
+  return "фраза " + (cur + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -420,6 +451,10 @@ export const VOICE_TRANSITIONS = {
     stt_final: "listening",
     assistant_delta: "thinking",
     tts_begin: "speaking",
+    // tts_chunk из listening — для стриминга с неизвестным итогом (467480b):
+    // фолбэк «очередь опустела» мог вернуть статус в listening, а сервер дослал
+    // следующий чанк — статус честно возвращается в speaking.
+    tts_chunk: "speaking",
     user_interrupt: "interrupted",
     fail: "error",
     stop: "idle",

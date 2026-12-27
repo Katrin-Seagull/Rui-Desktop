@@ -23,6 +23,7 @@ import {
   pcm16ToBase64,
   base64ToPcm16,
   serverErrorText,
+  formatSpeakingProgress,
 } from "./voice-logic.mjs";
 
 // ---------------------------------------------------------------------------
@@ -349,14 +350,13 @@ function renderStatus(extra) {
   const st = V.machine.state;
   V.el["rv-status"].textContent = extra || STATUS_TEXT[st] || st;
   V.el["rv-dot"].className = "rv-dot " + (DOT_CLASS[st] || "rv-dot-idle");
-  // прогресс фраз в состоянии speaking: currentSentence (0-база) — что играет
-  // сейчас; если ничего не играет, но очередь пуста — считаем по завершённым.
+  // Прогресс фраз в состоянии speaking. При totalSentences === -1/отсутствии
+  // (стриминг, отклонение контракта 467480b) formatSpeakingProgress честно
+  // отдаёт «фраза N» БЕЗ знаменателя — не «фраза 2 из -1» и не пустоту.
   if (st === "speaking" && !extra) {
-    const prog = V.planner.progress();
-    if (prog && prog.totalSentences) {
-      const cur = prog.currentSentence >= 0 ? prog.currentSentence : prog.doneSentences;
-      V.el["rv-status"].textContent =
-        STATUS_TEXT.speaking + " · фраза " + Math.min(cur + 1, prog.totalSentences) + " из " + prog.totalSentences;
+    const frag = formatSpeakingProgress(V.planner.progress());
+    if (frag) {
+      V.el["rv-status"].textContent = STATUS_TEXT.speaking + " · " + frag;
     }
   }
   // RTT
@@ -584,7 +584,11 @@ function handleMessage(msg) {
     }
     case "tts_begin": {
       V.serverCurrentUtterance = msg.utteranceId || null;
-      V.serverSentenceTotal = msg.totalSentences | 0;
+      // Отклонение контракта 467480b: при стриминге totalSentences приходит как
+      // -1 (итог LLM-стрима неизвестен до конца). Отсутствующее значение тоже
+      // считаем неизвестным (-1), а не нулём — ноль означал бы «фраз нет».
+      const ts = msg.totalSentences;
+      V.serverSentenceTotal = typeof ts === "number" && ts >= 0 ? ts : -1;
       V.serverSentenceDone = 0;
       if (msg.utteranceId) V.planner.setTotal(msg.utteranceId, V.serverSentenceTotal);
       V.machine.send("tts_begin");
@@ -861,11 +865,23 @@ function stopPlayback(clearQueue) {
   }
 }
 
-/** Завершать ли состояние speaking: очередь пуста, звук не играет, сервер дослал все фразы. */
+/**
+ * Завершать ли состояние speaking: очередь пуста, звук не играет, и реплика
+ * закончена. Два режима:
+ *  - итог известен (totalSentences >= 0): ждём, пока сервер досчитает все фразы;
+ *  - итог неизвестен (-1, стриминг 467480b): честный фолбэк — как только хотя
+ *    бы одна фраза завершена и очередь опустела, считаем реплику законченной.
+ *    Если сервер пришлёт новые чанки — состояние само вернётся в speaking
+ *    (tts_begin/tts_chunk из listening разрешены стейт-машиной).
+ */
 function maybeFinishSpeaking() {
   if (V.machine.state !== "speaking") return;
   if (V.currentSource || V.planner.pendingCount() > 0) return;
-  if (V.serverSentenceTotal > 0 && V.serverSentenceDone >= V.serverSentenceTotal) {
+  if (V.serverSentenceTotal >= 0) {
+    if (V.serverSentenceDone >= V.serverSentenceTotal) {
+      V.machine.send("tts_all_end");
+    }
+  } else if (V.serverSentenceDone > 0) {
     V.machine.send("tts_all_end");
   }
 }
