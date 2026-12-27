@@ -6,6 +6,8 @@
   <title>Rui — Руки</title>
   <!-- P4: стили оверлея голосового режима «Разговор» -->
   <link rel="stylesheet" href="voice.css" />
+  <!-- P4: стили карточки «Обновления» и баннера startup-check -->
+  <link rel="stylesheet" href="updater.css" />
   <style>
     :root { --bg:#131314; --panel:#1e1f20; --panel2:#232426; --border:#3c4043; --text:#e3e3e3; --muted:#9aa0a6; --blue:#2f81f7; --green:#3fb950; --red:#f85149; --yellow:#d29922; }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
@@ -84,6 +86,11 @@
     <div class="card" id="card-ledger">
       <h2>Леджер токенов</h2>
       <div id="ledger-body"><div class="loading"><span class="spin"></span>Загружаю…</div></div>
+    </div>
+    <!-- P4: карточка встроенного апдейтера (содержимое и логика — в updater.js) -->
+    <div class="card" id="card-updater">
+      <h2>Обновления</h2>
+      <div id="updater-body"><div class="loading"><span class="spin"></span>Загружаю…</div></div>
     </div>
   </main>
 
@@ -314,5 +321,18 @@
   </script>
   <!-- P4: модуль голосового режима (ES module; тянет чистую логику из voice-logic.mjs) -->
   <script type="module" src="voice.js"></script>
+  <!-- P4: модуль встроенного апдейтера (ES module; чистая логика — updater-logic.mjs,
+       мост к Rust — тот же паттерн, что выше: window.__TAURI__.core.invoke) -->
+  <script type="module" src="updater.js"></script>
+  <script>
+    // Честный фолбэк (паттерн btn-voice выше): если модуль апдейтера не загрузился,
+    // карточка не остаётся на мёртвом «Загружаю…».
+    setTimeout(function () {
+      if (!window.__RUI_UPDATER_LOADED__) {
+        var b = document.getElementById("updater-body");
+        if (b) b.innerHTML = '<div class="errbox">Модуль апдейтера не загрузился (updater.js). Проверьте консоль WebView2 на ошибки загрузки.</div>';
+      }
+    }, 3000);
+  </script>
 </body>
 </html>

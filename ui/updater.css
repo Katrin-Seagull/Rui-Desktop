@@ -1,0 +1,159 @@
+/* updater.css — стили карточки «Обновления» и баннера startup-check (P4).
+   Палитра и типографика — как в hands.html/voice.css (те же CSS-переменные :root,
+   с фолбэками, чтобы файл жил и сам по себе). Адаптив: минимальная ширина окна
+   «Руки» — 420px (min_inner_size в lib.rs), на ≤520px кнопки в столбик. */
+
+/* --- карточки состояний внутри карточки «Обновления» --- */
+.up-state {
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  margin-top: 8px;
+  word-break: break-word;
+}
+/* Серая — «не настроено» (честное состояние до подстановки pubkey) */
+.up-state-gray {
+  background: var(--panel2, #232426);
+  border: 1px solid var(--border, #3c4043);
+  color: var(--muted, #9aa0a6);
+}
+/* Красная — ошибка фида/сети/подписи (как .errbox в hands.html) */
+.up-state-err {
+  background: #2d1416;
+  border: 1px solid var(--red, #f85149);
+  color: #ffb4ab;
+}
+/* Зелёная — успех (как .okbox в hands.html) */
+.up-state-ok {
+  background: #12261a;
+  border: 1px solid #2ea04366;
+  color: #7ee2a8;
+}
+.up-state-title { font-weight: 600; margin-bottom: 4px; color: var(--text, #e3e3e3); }
+.up-muted { color: var(--muted, #9aa0a6); }
+.up-small { font-size: 12px; }
+
+/* --- строки ключ/значение --- */
+.up-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+.up-k { color: var(--muted, #9aa0a6); white-space: nowrap; }
+.up-v { word-break: break-all; }
+
+/* --- кнопки (дублируют button из hands.html, с фолбэками) --- */
+.up-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+button.up-btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #3c4043);
+  background: var(--panel, #1e1f20);
+  color: var(--text, #e3e3e3);
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 13px;
+}
+button.up-btn:hover:not(:disabled) { border-color: var(--blue, #2f81f7); }
+button.up-btn:disabled { opacity: 0.5; cursor: default; }
+button.up-btn-primary {
+  background: var(--blue, #2f81f7);
+  border-color: var(--blue, #2f81f7);
+  color: #fff;
+}
+
+/* --- прогресс-бар скачивания --- */
+.up-progress { margin-top: 10px; }
+.up-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--panel2, #232426);
+  border: 1px solid var(--border, #3c4043);
+  overflow: hidden;
+}
+.up-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--blue, #2f81f7);
+  transition: width 0.3s ease;
+}
+/* Недетерминированный режим: общий размер неизвестен — бегущая полоса */
+.up-progress-fill-indet {
+  width: 35%;
+  animation: up-slide 1.2s ease-in-out infinite;
+}
+@keyframes up-slide {
+  0% { margin-left: -35%; }
+  100% { margin-left: 100%; }
+}
+.up-progress-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--muted, #9aa0a6);
+  margin-top: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- notes обновления (pre-wrap, скролл при длинном списке изменений) --- */
+.up-notes {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: var(--bg, #131314);
+  border: 1px solid var(--border, #3c4043);
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+/* --- баннер startup-check (вставляется в <header>, flex-basis:100% — своя строка) --- */
+.up-banner {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #1c2d4a;
+  border: 1px solid #2f81f755;
+  font-size: 13px;
+}
+.up-banner-text { font-weight: 600; }
+.up-banner-spacer { flex: 1; }
+.up-banner-close {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #3c4043);
+  background: transparent;
+  color: var(--muted, #9aa0a6);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1.2;
+}
+.up-banner-close:hover { color: var(--text, #e3e3e3); border-color: var(--blue, #2f81f7); }
+
+/* --- подсветка карточки при переходе по кнопке «Посмотреть» из баннера --- */
+.up-flash { animation: up-flash 1.6s ease; }
+@keyframes up-flash {
+  0%, 100% { box-shadow: none; }
+  30% { box-shadow: 0 0 0 2px var(--blue, #2f81f7); }
+}
+
+/* --- адаптив: маленькое окно --- */
+@media (max-width: 520px) {
+  .up-actions { flex-direction: column; }
+  .up-actions .up-btn { width: 100%; }
+  .up-banner { flex-wrap: wrap; }
+  .up-banner-spacer { display: none; }
+  .up-kv { grid-template-columns: 1fr; }
+  .up-k { white-space: normal; }
+  .up-notes { max-height: 120px; }
+}
