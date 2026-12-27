@@ -2,7 +2,10 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Rui Desktop unified window, remote Rui UI and AI-hub window",
-  "windows": ["main", "hub"],
+  "windows": [
+    "main",
+    "hub"
+  ],
   "remote": {
     "urls": [
       "https://disquisitive.duckdns.org:48721/*",
@@ -13,6 +16,10 @@
   },
   "permissions": [
     "core:default",
-    "updater:default"
+    "updater:default",
+    "allow-update_check_status",
+    "allow-update_check",
+    "allow-update_download",
+    "allow-update_install"
   ]
 }
