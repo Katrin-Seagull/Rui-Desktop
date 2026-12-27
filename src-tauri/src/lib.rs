@@ -15,6 +15,10 @@ use tauri::{
     Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
+// P3.5: sidecar харнесса rui-harness (панель «Руки»). Модуль не зависит от
+// Tauri-runtime: one-shot CLI-команды + юнит-тесты (cargo test).
+mod sidecar;
+
 const GITHUB_REPO: &str = "Katrin-Seagull/Rui-Desktop";
 const DEFAULT_HUB_URL: &str = "https://disquisitive.duckdns.org:8093/hub/ui/";
 const DEFAULT_STOP_WORDS: &str = "ставк, букмекер, бк, кэф, коэф, каппер, валуй, +value, выгодн, прибыл, доход, выигр, прогруз, гарант, roi, фора, тб, тм, пари";
@@ -96,6 +100,8 @@ struct AppState {
     quiet_mode: AtomicBool,
     running: AtomicBool,
     cancel_flag: AtomicBool,
+    /// P3.5: менеджер sidecar'а харнесса (панель «Руки»).
+    sidecar: Arc<sidecar::SidecarManager>,
 }
 
 struct RunGuard(Arc<AppState>);
@@ -155,6 +161,11 @@ impl AppState {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
+        // P3.5: sidecar харнесса живёт в том же data_dir (журнал sidecar.log,
+        // конфиг harness.json). Разрешение каталога харнесса — ленивое (при первом
+        // запросе), поэтому создание менеджера не может уронить запуск приложения.
+        let sidecar = sidecar::SidecarManager::new(data_dir.clone());
+
         let state = Arc::new(Self {
             data_dir,
             scenarios: Mutex::new(scenarios),
@@ -162,6 +173,7 @@ impl AppState {
             quiet_mode: AtomicBool::new(true),
             running: AtomicBool::new(false),
             cancel_flag: AtomicBool::new(false),
+            sidecar,
         });
         state.persist_scenarios();
         state
@@ -951,6 +963,70 @@ fn open_hub(app: tauri::AppHandle, url: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+// ---------- P3.5: sidecar харнесса rui-harness (панель «Руки») ----------
+//
+// Архитектура: приложение-хост запускает харнесс как sidecar через one-shot CLI-
+// команды (node cli.js --config <cfg> status|reindex|memory-list), а не через REPL
+// с newline-протоколом. Обоснование — в шапке src/sidecar.rs и в отчёте P3.5.
+// Все команды сериализованы busy-флагом SidecarManager'а; ошибки честные (текст
+// харнесса, а не «что-то пошло не так»).
+
+/// Статус sidecar'а для UI: состояние, pid, пути, последняя ошибка, попытки.
+#[tauri::command]
+fn harness_sidecar_status(state: State<'_, Arc<AppState>>) -> sidecar::SidecarStatus {
+    state.sidecar.status()
+}
+
+/// Запуск sidecar'а: хелсчек живости через `status` (one-shot процесс).
+#[tauri::command]
+fn harness_sidecar_start(state: State<'_, Arc<AppState>>) -> sidecar::SidecarStatus {
+    state.sidecar.start()
+}
+
+/// Остановка: прервать текущую команду (если идёт), состояние stopped.
+#[tauri::command]
+fn harness_sidecar_stop(state: State<'_, Arc<AppState>>) -> sidecar::SidecarStatus {
+    state.sidecar.stop()
+}
+
+/// `status` харнесса: MCP-серверы, индекс, память, леджер токенов, safety-gate.
+#[tauri::command]
+fn harness_status(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
+    state.sidecar.harness_status()
+}
+
+/// `reindex [root]` харнесса: полный ребилд индекса проекта (fail-closed root'ы).
+#[tauri::command]
+fn harness_reindex(state: State<'_, Arc<AppState>>, root: Option<String>) -> Result<Value, String> {
+    state.sidecar.reindex(root.as_deref())
+}
+
+/// `memory-list [limit]` харнесса: список фактов памяти проекта.
+#[tauri::command]
+fn harness_memory_list(state: State<'_, Arc<AppState>>, limit: Option<u32>) -> Result<Value, String> {
+    state.sidecar.memory_list(limit)
+}
+
+/// Открывает (или фокусирует) локальную панель «Руки» — P3.5.
+/// Окно изолировано от удалённого Rui UI: свой origin, свой localStorage.
+#[tauri::command]
+fn open_hands(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("hands") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let win = WebviewWindowBuilder::new(&app, "hands", WebviewUrl::App("hands.html".into()))
+        .title("Rui — Руки")
+        .inner_size(1000.0, 740.0)
+        .min_inner_size(420.0, 560.0)
+        .build()
+        .map_err(|e| format!("Не удалось создать окно «Руки»: {}", e))?;
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -967,18 +1043,33 @@ pub fn run() {
             check_server_health,
             check_updates,
             open_external_url,
-            open_hub
+            open_hub,
+            harness_sidecar_status,
+            harness_sidecar_start,
+            harness_sidecar_stop,
+            harness_status,
+            harness_reindex,
+            harness_memory_list,
+            open_hands
         ])
         .setup(|app| {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
             let app_state = AppState::load(data_dir);
             app.manage(app_state.clone());
+            // P3.5: sidecar харнесса поднимается в фоне (хелсчек через `status`),
+            // не блокируя запуск приложения. Если харнесс не найден/не отвечает —
+            // честный state=error в панели «Руки», приложение работает как прежде.
+            let sidecar_bg = app_state.clone();
             start_scheduler(app_state);
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = sidecar_bg.sidecar.start();
+            });
 
             let open_i = MenuItem::with_id(app, "open", "Открыть Rui Desktop", true, None::<&str>)?;
+            let hands_i = MenuItem::with_id(app, "open_hands", "Руки", true, None::<&str>)?;
             let hub_i = MenuItem::with_id(app, "open_hub", "Открыть ИИ-хаб", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &hub_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&open_i, &hands_i, &hub_i, &quit_i])?;
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
@@ -990,10 +1081,21 @@ pub fn run() {
                             let _ = w.set_focus();
                         }
                     }
+                    "open_hands" => {
+                        let _ = open_hands(app.clone());
+                    }
                     "open_hub" => {
                         let _ = open_hub(app.clone(), None);
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        // P3.5: остановить sidecar перед выходом. One-shot-команды
+                        // доживают сами (процесс завершается), но идущая команда
+                        // прерывается честно (stop_flag → kill → state=stopped).
+                        if let Some(st) = app.try_state::<Arc<AppState>>() {
+                            st.sidecar.stop();
+                        }
+                        app.exit(0)
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {

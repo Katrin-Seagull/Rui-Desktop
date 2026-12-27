@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rui — Руки</title>
+  <style>
+    :root { --bg:#131314; --panel:#1e1f20; --panel2:#232426; --border:#3c4043; --text:#e3e3e3; --muted:#9aa0a6; --blue:#2f81f7; --green:#3fb950; --red:#f85149; --yellow:#d29922; }
+    * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); min-height:100vh; }
+    header { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:14px 18px; border-bottom:1px solid var(--border); position:sticky; top:0; background:var(--bg); z-index:5; }
+    h1 { font-size:17px; margin:0; font-weight:700; }
+    .badge { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--panel); }
+    .dot { width:8px; height:8px; border-radius:50%; background:var(--muted); }
+    .dot.running { background:var(--green); }
+    .dot.error { background:var(--red); }
+    .dot.stopped { background:var(--muted); }
+    .dot.ready { background:var(--green); }
+    .dot.warn { background:var(--yellow); }
+    .spacer { flex:1; }
+    button { padding:7px 14px; border-radius:8px; border:1px solid var(--border); background:var(--panel); color:var(--text); font-weight:600; cursor:pointer; font-size:13px; }
+    button.primary { background:var(--blue); border-color:var(--blue); color:#fff; }
+    button:disabled { opacity:.5; cursor:default; }
+    main { padding:16px 18px 28px; display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:14px; max-width:1400px; margin:0 auto; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px 16px; }
+    .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+    .card.err { border-color:var(--red); }
+    .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; font-size:13px; }
+    .kv .k { color:var(--muted); white-space:nowrap; }
+    .kv .v { word-break:break-all; }
+    table { width:100%; border-collapse:collapse; font-size:12.5px; }
+    th { text-align:left; color:var(--muted); font-weight:600; padding:4px 8px 4px 0; border-bottom:1px solid var(--border); }
+    td { padding:5px 8px 5px 0; border-bottom:1px solid #2a2b2d; vertical-align:top; word-break:break-word; }
+    tr:last-child td { border-bottom:none; }
+    .muted { color:var(--muted); font-size:12.5px; line-height:1.45; }
+    .errbox { background:#2d1416; border:1px solid var(--red); color:#ffb4ab; border-radius:8px; padding:8px 10px; font-size:12.5px; margin-top:8px; word-break:break-word; }
+    .okbox { background:#12261a; border:1px solid #2ea04366; color:#7ee2a8; border-radius:8px; padding:8px 10px; font-size:12.5px; margin-top:8px; }
+    .spin { width:18px; height:18px; border:2.5px solid var(--border); border-top-color:var(--blue); border-radius:50%; animation:s .8s linear infinite; display:inline-block; vertical-align:middle; }
+    @keyframes s { to { transform:rotate(360deg); } }
+    .loading { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; padding:6px 0; }
+    .num { font-variant-numeric:tabular-nums; }
+    .facts { max-height:260px; overflow:auto; }
+    .tag { display:inline-block; background:var(--panel2); border:1px solid var(--border); border-radius:6px; padding:1px 6px; font-size:11px; color:var(--muted); margin:1px 3px 1px 0; }
+    @media (max-width:480px) { main { grid-template-columns:1fr; padding:12px; } header { padding:10px 12px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Rui — Руки</h1>
+    <span class="badge"><span class="dot" id="sc-dot"></span><span id="sc-state">…</span></span>
+    <span class="spacer"></span>
+    <button id="btn-start" class="primary">Запустить</button>
+    <button id="btn-stop">Остановить</button>
+    <button id="btn-refresh">Обновить</button>
+  </header>
+  <main>
+    <div class="card" id="card-sidecar">
+      <h2>Sidecar харнесса</h2>
+      <div id="sidecar-body"><div class="loading"><span class="spin"></span>Загружаю…</div></div>
+    </div>
+    <div class="card" id="card-mcp">
+      <h2>MCP-серверы <span class="muted" id="mcp-total"></span></h2>
+      <div id="mcp-body"><div class="loading"><span class="spin"></span>Загружаю…</div></div>
+    </div>
+    <div class="card" id="card-index">
+      <h2>Индекс проекта</h2>
+      <div id="index-body"><div class="loading"><span class="spin"></span>Загружаю…</div></div>
+      <div style="margin-top:10px"><button id="btn-reindex">Реиндексировать</button></div>
+      <div id="reindex-msg"></div>
+    </div>
+    <div class="card" id="card-memory">
+      <h2>Память проекта</h2>
+      <div id="memory-body"><div class="loading"><span class="spin"></span>Загружаю…</div></div>
+      <div style="margin-top:10px"><button id="btn-memory">Показать факты</button></div>
+      <div id="memory-list" class="facts"></div>
+    </div>
+    <div class="card" id="card-safety">
+      <h2>Safety-gate</h2>
+      <div id="safety-body"><div class="loading"><span class="spin"></span>Загружаю…</div></div>
+    </div>
+    <div class="card" id="card-ledger">
+      <h2>Леджер токенов</h2>
+      <div id="ledger-body"><div class="loading"><span class="spin"></span>Загружаю…</div></div>
+    </div>
+  </main>
+
+  <script>
+    // Мост к Rust-командам. Если страница открыта вне Rui Desktop (обычный браузер) —
+    // честное сообщение, а не молчалиный пустой экран.
+    const hasBridge = !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
+    window.__RUI_DESKTOP__ = {
+      harnessSidecarStatus: () => invoke("harness_sidecar_status"),
+      harnessSidecarStart: () => invoke("harness_sidecar_start"),
+      harnessSidecarStop: () => invoke("harness_sidecar_stop"),
+      harnessStatus: () => invoke("harness_status"),
+      harnessReindex: (root) => invoke("harness_reindex", { root: root || null }),
+      harnessMemoryList: (limit) => invoke("harness_memory_list", { limit: limit || null }),
+    };
+
+    async function invoke(name, args) {
+      if (!hasBridge) return { ok: false, error: "Мост __TAURI__ недоступен: панель работает внутри Rui Desktop" };
+      try {
+        const data = await window.__TAURI__.core.invoke(name, args || {});
+        return { ok: true, data };
+      } catch (e) {
+        return { ok: false, error: String((e && e.message) || e) };
+      }
+    }
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const fmtNum = (n) => (typeof n === "number" ? n.toLocaleString("ru-RU") : "—");
+
+    function setBusy(on) {
+      ["btn-start", "btn-stop", "btn-refresh", "btn-reindex", "btn-memory"].forEach((id) => { $(id).disabled = on; });
+    }
+
+    function renderSidecar(st) {
+      const dot = $("sc-dot");
+      dot.className = "dot " + (st.state === "running" ? "running" : st.state === "error" ? "error" : "stopped");
+      $("sc-state").textContent = st.state === "running" ? "работает" : st.state === "error" ? "ошибка" : "остановлен";
+      const rows = [
+        ["Состояние", st.state],
+        ["PID", st.pid || "—"],
+        ["Каталог харнесса", st.harness_dir || "—"],
+        ["Node", st.node_bin || "—"],
+        ["Конфиг харнесса", st.config_path || "—"],
+        ["Журнал", st.log_file || "—"],
+        ["Последняя команда", st.last_command || "—"],
+        ["Exit-код", st.last_exit == null ? "—" : st.last_exit],
+        ["Подряд неудачь", st.consecutive_failures || 0],
+        ["Занят", st.busy ? "да" : "нет"],
+        ["Обновлено", st.updated_at || "—"],
+      ];
+      let html = '<div class="kv">' + rows.map(([k, v]) => `<div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>`).join("") + "</div>";
+      if (st.last_error) html += `<div class="errbox">${esc(st.last_error)}</div>`;
+      $("card-sidecar").classList.toggle("err", st.state === "error");
+      $("sidecar-body").innerHTML = html;
+    }
+
+    function renderStatus(j) {
+      // MCP-серверы
+      const servers = j.mcpServers || [];
+      $("mcp-total").textContent = servers.length ? `· ${servers.length} шт · тулз: ${fmtNum(j.toolsTotal)}` : "";
+      if (!servers.length) {
+        $("mcp-body").innerHTML = '<div class="muted">MCP-серверы не настроены (пустой mcpServers в конфиге харнесса).</div>';
+      } else {
+        let html = "<table><tr><th>Имя</th><th>Статус</th><th>Тулз</th><th>Ошибка</th></tr>";
+        for (const s of servers) {
+          const cls = s.status === "ready" ? "ready" : (s.status === "error" || s.status === "dead") ? "error" : s.status === "disabled" ? "" : "warn";
+          html += `<tr><td>${esc(s.name)}</td><td><span class="badge"><span class="dot ${cls}"></span>${esc(s.status)}</span></td><td class="num">${s.tools == null ? "—" : s.tools}</td><td>${s.error ? `<span style="color:var(--red)">${esc(s.error)}</span>` : "—"}</td></tr>`;
+        }
+        html += "</table>";
+        $("mcp-body").innerHTML = html;
+      }
+      $("card-mcp").classList.toggle("err", (j.mcpErrors || []).length > 0);
+
+      // Индекс
+      const roots = j.index && j.index.roots ? j.index.roots : [];
+      if (!roots.length) {
+        $("index-body").innerHTML = '<div class="muted">Индекс не построен (или хранилище индекса недоступно). Кнопка «Реиндексировать» построит полный индекс.</div>';
+      } else {
+        let html = "<table><tr><th>Корень</th><th>Файлов</th><th>Чанков</th><th>Размер</th><th>Обновлён</th></tr>";
+        for (const r of roots) {
+          html += `<tr><td>${esc(r.root)}</td><td class="num">${fmtNum(r.files)}</td><td class="num">${fmtNum(r.chunks)}</td><td class="num">${fmtNum(r.sizeKb)} КБ</td><td>${esc(r.mtime || "—")}</td></tr>`;
+        }
+        html += "</table>";
+        $("index-body").innerHTML = html;
+      }
+
+      // Память
+      if (j.memory == null) {
+        $("memory-body").innerHTML = '<div class="muted">Хранилище памяти не найдено — фактов нет.</div>';
+      } else {
+        $("memory-body").innerHTML = `<div class="kv"><div class="k">Фактов</div><div class="v num">${fmtNum(j.memory.facts)}</div></div>`;
+      }
+
+      // Safety-gate
+      const sf = j.safety || { gateCount: 0, recent: [] };
+      let sh = `<div class="kv"><div class="k">Решений gate</div><div class="v num">${fmtNum(sf.gateCount)}</div></div>`;
+      if (sf.recent && sf.recent.length) {
+        sh += '<table style="margin-top:8px"><tr><th>Время</th><th>Инструмент</th><th>Сервер</th><th>Решение</th></tr>';
+        for (const r of sf.recent) {
+          sh += `<tr><td>${esc(r.t || "—")}</td><td>${esc(r.name || r.tool || "—")}</td><td>${esc(r.server || "—")}</td><td>${esc(r.decision || "—")}</td></tr>`;
+        }
+        sh += "</table>";
+      } else {
+        sh += '<div class="muted" style="margin-top:6px">Последних решений нет.</div>';
+      }
+      $("safety-body").innerHTML = sh;
+
+      // Леджер
+      const lg = j.ledger || { promptTokens: 0, completionTokens: 0, calls: 0 };
+      $("ledger-body").innerHTML =
+        `<div class="kv">` +
+        `<div class="k">Prompt-токенов</div><div class="v num">${fmtNum(lg.promptTokens)}</div>` +
+        `<div class="k">Completion-токенов</div><div class="v num">${fmtNum(lg.completionTokens)}</div>` +
+        `<div class="k">Вызовов</div><div class="v num">${fmtNum(lg.calls)}</div>` +
+        `<div class="k">Метчик</div><div class="v">${j.meter && j.meter.enabled ? "включён" : "выключен"}</div>` +
+        `</div>`;
+
+      // Ошибки конфига — честно наверх карточки sidecar.
+      const cfgErrs = j.config && j.config.errors ? j.config.errors : [];
+      if (cfgErrs.length) {
+        $("sidecar-body").innerHTML += `<div class="errbox">Ошибки конфига харнесса: ${esc(cfgErrs.join("; "))}</div>`;
+      }
+    }
+
+    function errCard(cardId, msg) {
+      $(cardId).classList.add("err");
+      $(cardId).querySelector("div[id$='-body']").innerHTML = `<div class="errbox">${esc(msg)}</div>`;
+    }
+
+    async function refreshSidecar() {
+      const r = await window.__RUI_DESKTOP__.harnessSidecarStatus();
+      if (r.ok) renderSidecar(r.data); else errCard("card-sidecar", r.error);
+      return r;
+    }
+
+    async function refreshAll() {
+      setBusy(true);
+      await refreshSidecar();
+      const r = await window.__RUI_DESKTOP__.harnessStatus();
+      if (r.ok) renderStatus(r.data);
+      else {
+        ["card-mcp", "card-index", "card-memory", "card-safety", "card-ledger"].forEach((id) => {
+          $(id).classList.add("err");
+          $(id).querySelector("div[id$='-body']").innerHTML = `<div class="errbox">${esc(r.error)}</div>`;
+        });
+      }
+      setBusy(false);
+    }
+
+    $("btn-refresh").onclick = () => refreshAll();
+    $("btn-start").onclick = async () => {
+      setBusy(true);
+      $("sidecar-body").innerHTML = '<div class="loading"><span class="spin"></span>Запускаю sidecar (хелсчек через status)…</div>';
+      const r = await window.__RUI_DESKTOP__.harnessSidecarStart();
+      if (r.ok) renderSidecar(r.data); else errCard("card-sidecar", r.error);
+      setBusy(false);
+      await refreshAll();
+    };
+    $("btn-stop").onclick = async () => {
+      setBusy(true);
+      const r = await window.__RUI_DESKTOP__.harnessSidecarStop();
+      if (r.ok) renderSidecar(r.data); else errCard("card-sidecar", r.error);
+      setBusy(false);
+    };
+    $("btn-reindex").onclick = async () => {
+      setBusy(true);
+      $("reindex-msg").innerHTML = '<div class="loading"><span class="spin"></span>Реиндексация (может занять несколько минут)…</div>';
+      const r = await window.__RUI_DESKTOP__.harnessReindex(null);
+      if (r.ok) {
+        const res = (r.data.results || [])[0] || {};
+        $("reindex-msg").innerHTML = res.ok
+          ? `<div class="okbox">Готово: файлов ${fmtNum(res.files)}, чанков ${fmtNum(res.chunks)}${res.root ? " · " + esc(res.root) : ""}</div>`
+          : `<div class="errbox">${esc(res.error || "Реиндексация не выполнена")}</div>`;
+      } else {
+        $("reindex-msg").innerHTML = `<div class="errbox">${esc(r.error)}</div>`;
+      }
+      setBusy(false);
+      await refreshAll();
+    };
+    $("btn-memory").onclick = async () => {
+      setBusy(true);
+      $("memory-list").innerHTML = '<div class="loading"><span class="spin"></span>Загружаю…</div>';
+      const r = await window.__RUI_DESKTOP__.harnessMemoryList(50);
+      if (r.ok) {
+        const facts = r.data.facts || [];
+        if (!facts.length) {
+          $("memory-list").innerHTML = '<div class="muted" style="margin-top:8px">Фактов нет.</div>';
+        } else {
+          let html = `<div class="muted" style="margin:6px 0">Всего: ${fmtNum(r.data.total)}, показано: ${fmtNum(r.data.returned)}</div><table>`;
+          for (const f of facts) {
+            const tags = (f.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join("");
+            html += `<tr><td><b>${esc(f.entity || "—")}</b>${f.relation ? ` <span class="muted">— ${esc(f.relation)} →</span>` : ""}<br>${esc(f.fact || "")}<br>${tags}</td></tr>`;
+          }
+          html += "</table>";
+          $("memory-list").innerHTML = html;
+        }
+      } else {
+        $("memory-list").innerHTML = `<div class="errbox">${esc(r.error)}</div>`;
+      }
+      setBusy(false);
+    };
+
+    if (!hasBridge) {
+      document.querySelector("main").innerHTML =
+        '<div class="card err"><h2>Панель «Руки»</h2><div class="errbox">Мост __TAURI__ недоступен. Панель работает внутри приложения Rui Desktop ( Tray → «Руки» ). В обычном браузере данные о харнессе недоступны.</div></div>';
+    } else {
+      refreshAll();
+    }
+  </script>
+</body>
+</html>

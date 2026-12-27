@@ -1,3 +1,6 @@
 src-tauri/target/
 *.log
 .env
+
+# P3.5: backups before edits (same convention as rui-harness)
+*.bak-*
