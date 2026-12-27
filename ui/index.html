@@ -6,11 +6,6 @@
   <title>Rui</title>
   <!-- P4: стили сайд-кнопки обновлений (side-update.css) -->
   <link rel="stylesheet" href="side-update.css" />
-  <!-- P4-diag: ранний обработчик ошибок и маркер-head (снять после диагноза) -->
-  <script>
-    window.onerror = function (msg) { document.title = "JSERR:" + String(msg).slice(0, 60); };
-    document.title = "JS0-head";
-  </script>
   <style>
     :root { --bg:#131314; --panel:#1e1f20; --border:#3c4043; --text:#e3e3e3; --muted:#9aa0a6; --blue:#2f81f7; }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
@@ -39,13 +34,9 @@
     </div>
   </div>
   <script>
-    // P4-diag: маркеры выполнения скрипта в заголовке (снимаются после диагноза)
-    document.title = "JS1";
     const DEFAULT_URL = "https://disquisitive.duckdns.org:48721";
     async function boot() {
-      document.title = "JS1b";
       const url = (localStorage.getItem("rui_server_url") || DEFAULT_URL).trim().replace(/\/+$/, "");
-      document.title = "JS2";
       document.getElementById("url-in").value = url;
       document.getElementById("loading").classList.remove("hidden");
       document.getElementById("offline").classList.add("hidden");
@@ -61,7 +52,6 @@
       } catch (_) {
         ok = false;
       }
-      document.title = "JS3:" + String(ok);
       if (ok === true) {
         window.location.replace(url);
         return;
