@@ -169,12 +169,12 @@ fn mask_patterns() -> &'static Vec<(Regex, &'static str)> {
     PATTERNS.get_or_init(|| {
         vec![
             (Regex::new(r"sk-[A-Za-z0-9_\-]{8,}").unwrap(), "sk-***"),
-            (Regex::new(r"(?i)bearer\s+[A-Za-z0-9._\-]{8,}").unwrap(), "Bearer ***"),
+            (Regex::new(r"(?i)bearer\s+[A-Za-z0-9._\-]{8,}").unwrap(), "Bearer \u{0}MASK\u{0}"),
             (Regex::new(r"ghp_[A-Za-z0-9]{20,}").unwrap(), "ghp_***"),
             (Regex::new(r"github_pat_[A-Za-z0-9_]{20,}").unwrap(), "github_pat_***"),
             (Regex::new(r"xox[bpars]-[A-Za-z0-9\-]{10,}").unwrap(), "xox***"),
             (
-                Regex::new(r#"(?i)(api[_-]?key|token|secret|password)(["':=\s]+)(?!bearer\b)[^\s"',;}{)]{6,}"#).unwrap(),
+                Regex::new(r#"(?i)(api[_-]?key|token|secret|password)(["':=\s]+)[^\s"',;}{)\u{0}]{6,}"#).unwrap(),
                 "$1$2***",
             ),
         ]
@@ -188,6 +188,7 @@ pub fn mask_log_line(line: &str) -> String {
     for (re, repl) in mask_patterns() {
         out = re.replace_all(&out, *repl).into_owned();
     }
+    out = out.replace("\u{0}MASK\u{0}", "***");
     // Длинные hex-строки (32+): оставляем первые/последние 4 символа.
     static HEX_RE: OnceLock<Regex> = OnceLock::new();
     let hex = HEX_RE.get_or_init(|| Regex::new(r"\b[A-Fa-f0-9]{32,}\b").unwrap());
