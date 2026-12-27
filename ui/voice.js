@@ -349,12 +349,14 @@ function renderStatus(extra) {
   const st = V.machine.state;
   V.el["rv-status"].textContent = extra || STATUS_TEXT[st] || st;
   V.el["rv-dot"].className = "rv-dot " + (DOT_CLASS[st] || "rv-dot-idle");
-  // прогресс фраз в состоянии speaking
+  // прогресс фраз в состоянии speaking: currentSentence (0-база) — что играет
+  // сейчас; если ничего не играет, но очередь пуста — считаем по завершённым.
   if (st === "speaking" && !extra) {
     const prog = V.planner.progress();
     if (prog && prog.totalSentences) {
-      const done = Math.min(prog.doneSentences + (V.currentSource ? 1 : 0), prog.totalSentences);
-      V.el["rv-status"].textContent = STATUS_TEXT.speaking + " · фраза " + Math.min(done + 1, prog.totalSentences) + " из " + prog.totalSentences;
+      const cur = prog.currentSentence >= 0 ? prog.currentSentence : prog.doneSentences;
+      V.el["rv-status"].textContent =
+        STATUS_TEXT.speaking + " · фраза " + Math.min(cur + 1, prog.totalSentences) + " из " + prog.totalSentences;
     }
   }
   // RTT
