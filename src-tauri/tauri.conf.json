@@ -40,7 +40,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_MINISIGN_PUBLIC_KEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM2RDhCNkVGMzk2NzBDMDkKUldRSkRHYzU3N2JZTm15dG5FeGIxZmZDblJ6Q1VLMyt5SC9MWm53VGwzY1FtN2xIUnUwSVFGV3UK",
       "endpoints": [
         "https://github.com/Katrin-Seagull/Rui-Desktop/releases/latest/download/latest.json"
       ],
