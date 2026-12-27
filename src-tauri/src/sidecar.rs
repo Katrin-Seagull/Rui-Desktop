@@ -169,12 +169,12 @@ fn mask_patterns() -> &'static Vec<(Regex, &'static str)> {
     PATTERNS.get_or_init(|| {
         vec![
             (Regex::new(r"sk-[A-Za-z0-9_\-]{8,}").unwrap(), "sk-***"),
-            (Regex::new(r"(?i)bearer\s+[A-Za-z0-9._\-]{8,}").unwrap(), "Bearer \u{0}MASK\u{0}"),
+            (Regex::new(r#"(?i)\b(api[_-]?key|token|secret|password)?(["':=\s]+)?bearer\s+[A-Za-z0-9._\-]{8,}"#).unwrap(), "${1}${2}Bearer \u{0}MASK\u{0}"),
             (Regex::new(r"ghp_[A-Za-z0-9]{20,}").unwrap(), "ghp_***"),
             (Regex::new(r"github_pat_[A-Za-z0-9_]{20,}").unwrap(), "github_pat_***"),
             (Regex::new(r"xox[bpars]-[A-Za-z0-9\-]{10,}").unwrap(), "xox***"),
             (
-                Regex::new(r#"(?i)(api[_-]?key|token|secret|password)(["':=\s]+)[^\s"',;}{)\u{0}]{6,}"#).unwrap(),
+                Regex::new(r#"(?i)(api[_-]?key|token|secret|password)(["':=\s]+)[^\s"',;}{)\u{0}]{7,}"#).unwrap(), // порог 7 симв.: слово-маркер Bearer (6) не съедается как значение секрета
                 "$1$2***",
             ),
         ]
