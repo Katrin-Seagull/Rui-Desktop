@@ -1206,13 +1206,19 @@ fn update_check_status(app: tauri::AppHandle) -> UpdateStatus {
 async fn update_check(
     app: tauri::AppHandle,
     pending: tauri::State<'_, Mutex<PendingUpdate>>,
-) -> UpdateCheckResult {
+) -> Result<UpdateCheckResult, String> {
     let (res, update) = run_update_check(&app).await;
-    if let Ok(mut g) = pending.lock() {
-        g.update = update;
-        g.bytes = None;
-    }
-    res
+    // P4-fix E0277: async-команда со ссылкой-входом (State) обязана возвращать
+    // Result. run_update_check сам не падает (ошибки фида — внутри res.message/
+    // res.error), Err здесь только про отравленный mutex состояния.
+    // UI-контракт не ломается: обёртка invoke в ui/updater.js трактует
+    // Err(String) как {ok:false, error}.
+    let mut g = pending
+        .lock()
+        .map_err(|_| "внутренняя ошибка состояния апдейтера".to_string())?;
+    g.update = update;
+    g.bytes = None;
+    Ok(res)
 }
 
 /// Скачивание обновления в кэш с прогрессом. Событие "updater://progress"
@@ -1244,7 +1250,10 @@ async fn update_download(
     );
 
     let received = Arc::new(AtomicU64::new(0));
-    let handle = app.clone();
+    // P4-fix E0382: каждый move-closure забирает свой клон AppHandle
+    // (один handle на два closure = use of moved value).
+    let h_progress = app.clone();
+    let h_done = app.clone();
     let r_cb = received.clone();
     let v_cb_progress = version.clone();
     let v_cb_done = version.clone();
@@ -1252,7 +1261,7 @@ async fn update_download(
         .download(
             move |chunk_len: usize, total: Option<u64>| {
                 let got = r_cb.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
-                let _ = handle.emit(
+                let _ = h_progress.emit(
                     "updater://progress",
                     serde_json::json!({
                         "phase": "progress",
@@ -1265,7 +1274,7 @@ async fn update_download(
             },
             move || {
                 let got = received.load(Ordering::Relaxed);
-                let _ = handle.emit(
+                let _ = h_done.emit(
                     "updater://progress",
                     serde_json::json!({
                         "phase": "downloaded",
@@ -1333,9 +1342,10 @@ async fn update_install(
             "totalBytes": serde_json::Value::Null,
         }),
     );
+    // P4-fix E0277: в tauri-plugin-updater 2.14 Update::install синхронный
+    // (Result<(), Error>) — .await здесь не нужен.
     update
         .install(&bytes)
-        .await
         .map_err(|e| updater::map_updater_error(&e.to_string()))?;
     Ok(serde_json::json!({
         "ok": true,
