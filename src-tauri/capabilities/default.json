@@ -16,10 +16,6 @@
   },
   "permissions": [
     "core:default",
-    "updater:default",
-    "allow-update_check_status",
-    "allow-update_check",
-    "allow-update_download",
-    "allow-update_install"
+    "updater:default"
   ]
 }
