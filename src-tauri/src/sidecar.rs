@@ -57,6 +57,11 @@ pub struct HarnessFileConfig {
     pub node_bin: Option<String>,
     #[serde(default)]
     pub config_path: Option<String>,
+    /// P3.5b: явный путь к SEA-артефакту харнесса (single-exe, запускается без node).
+    /// Приоритет: sidecarExe (harness.json) → env RUI_SIDECAR_EXE → <exe_dir>/<artifact>
+    /// → <harness_dir>/<artifact>. Не найден — текущий путь node + src/cli.js.
+    #[serde(default)]
+    pub sidecar_exe: Option<String>,
 }
 
 /// Разрешённая конфигурация sidecar'а.
@@ -66,6 +71,8 @@ pub struct SidecarConfig {
     pub node_bin: String,
     pub config_path: PathBuf,
     pub log_file: PathBuf,
+    /// P3.5b: SEA-артефакт (если разрешён); None — путь node + src/cli.js.
+    pub sidecar_exe: Option<PathBuf>,
 }
 
 /// Внутреннее состояние (сериализуется в UI через SidecarStatus).
@@ -94,6 +101,8 @@ pub struct SidecarStatus {
     pub node_bin: Option<String>,
     pub config_path: Option<String>,
     pub log_file: Option<String>,
+    /// P3.5b: тип артефакта для панели «Руки»: "sea-exe" | "node" | None (конфиг не разрешён).
+    pub artifact: Option<String>,
     pub busy: bool,
     pub updated_at: String,
 }
@@ -162,6 +171,46 @@ pub fn resolve_node_bin(explicit: Option<&str>) -> String {
         }
     }
     "node".to_string()
+}
+
+/// P3.5b: имя SEA-артефакта харнесса для текущей платформы
+/// (rui-harness-win-x64.exe / rui-harness-linux-x64 — см. harness/scripts/build-sea.mjs).
+pub fn sea_artifact_name() -> String {
+    let os = std::env::consts::OS; // "windows" | "linux" | "macos" | …
+    let arch = std::env::consts::ARCH; // "x86_64" | "aarch64" | …
+    let os_part = if os == "windows" { "win" } else { os };
+    let arch_part = if arch == "x86_64" { "x64" } else { arch };
+    let name = format!("rui-harness-{os_part}-{arch_part}");
+    if os == "windows" {
+        format!("{name}.exe")
+    } else {
+        name
+    }
+}
+
+/// P3.5b: разрешение SEA-артефакта sidecar'а.
+///
+/// Порядок: явный путь (harness.json sidecarExe) → env RUI_SIDECAR_EXE →
+/// <exe_dir>/<artifact> → <harness_dir>/<artifact>. Относительные явные пути
+/// разрешаются от exe_dir. Возвращает первый существующий файл; None —
+/// артефакта нет, sidecar работает по прежнему пути node + src/cli.js.
+pub fn resolve_sidecar_exe(explicit: Option<&str>, exe_dir: &Path, harness_dir: &Path) -> Option<PathBuf> {
+    let name = sea_artifact_name();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(e) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = Path::new(e);
+        candidates.push(if p.is_absolute() { p.to_path_buf() } else { exe_dir.join(p) });
+    }
+    if let Ok(e) = std::env::var("RUI_SIDECAR_EXE") {
+        let t = e.trim();
+        if !t.is_empty() {
+            let p = Path::new(t);
+            candidates.push(if p.is_absolute() { p.to_path_buf() } else { exe_dir.join(p) });
+        }
+    }
+    candidates.push(exe_dir.join(&name));
+    candidates.push(harness_dir.join(&name));
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn mask_patterns() -> &'static Vec<(Regex, &'static str)> {
@@ -292,16 +341,19 @@ impl SidecarManager {
             )
         })?;
         let node_bin = resolve_node_bin(file_cfg.node_bin.as_deref());
+        // P3.5b: SEA-артефакт — если найден, sidecar спавнит сам exe (без node/npm).
+        let sidecar_exe = resolve_sidecar_exe(file_cfg.sidecar_exe.as_deref(), &exe_dir, &harness_dir);
         let config_path = file_cfg
             .config_path
             .as_deref()
             .map(PathBuf::from)
             .unwrap_or_else(|| harness_dir.join("config.json"));
         let log_file = self.data_dir.join("sidecar.log");
-        let cfg = SidecarConfig { harness_dir, node_bin, config_path, log_file };
+        let cfg = SidecarConfig { harness_dir, node_bin, config_path, log_file, sidecar_exe };
         self.append_log(&format!(
-            "[resolve] harness_dir={} node_bin={} config_path={} log={}",
+            "[resolve] harness_dir={} artifact={} node_bin={} config_path={} log={}",
             cfg.harness_dir.display(),
+            if cfg.sidecar_exe.is_some() { "sea-exe" } else { "node" },
             cfg.node_bin,
             cfg.config_path.display(),
             cfg.log_file.display(),
@@ -336,9 +388,16 @@ impl SidecarManager {
     }
 
     fn spawn_child(&self, cfg: &SidecarConfig, cmd: &str, args: &[String]) -> std::io::Result<Child> {
-        let cli = cfg.harness_dir.join("src").join("cli.js");
-        let mut c = Command::new(&cfg.node_bin);
-        c.arg(&cli);
+        // P3.5b: SEA-артефакт — спавним сам exe; аргументы те же, что у пути node+cli.js
+        // (loader.cjs разбирает --config/<cmd> идентично CLI-контракту src/cli.js).
+        let mut c = match cfg.sidecar_exe.as_ref() {
+            Some(exe) => Command::new(exe),
+            None => Command::new(&cfg.node_bin),
+        };
+        if cfg.sidecar_exe.is_none() {
+            let cli = cfg.harness_dir.join("src").join("cli.js");
+            c.arg(&cli);
+        }
         c.arg("--config");
         c.arg(&cfg.config_path);
         c.arg(cmd);
@@ -590,6 +649,7 @@ impl SidecarManager {
             consecutive_failures: st.consecutive_failures,
             harness_dir: cfg.as_ref().map(|c| c.harness_dir.display().to_string()),
             node_bin: cfg.as_ref().map(|c| c.node_bin.clone()),
+            artifact: cfg.as_ref().map(|c| (if c.sidecar_exe.is_some() { "sea-exe" } else { "node" }).to_string()),
             config_path: cfg.as_ref().map(|c| c.config_path.display().to_string()),
             log_file: cfg.as_ref().map(|c| c.log_file.display().to_string()),
             busy: self.busy.load(Ordering::SeqCst),
@@ -703,6 +763,60 @@ mod tests {
         std::env::remove_var("RUI_NODE");
     }
 
+    /// P3.5b: разрешение SEA-артефакта — приоритеты и фолбэк на путь node+cli.js.
+    #[test]
+    fn resolve_sidecar_exe_priority_and_fallback() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = tempdir("sea-resolve");
+        let exe_dir = root.join("exe");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let h = fake_harness(&root); // root/harness (src/cli.js на месте)
+        let name = sea_artifact_name();
+        std::env::remove_var("RUI_SIDECAR_EXE");
+        // Нигде артефакта нет → None (sidecar работает по пути node+cli.js).
+        assert_eq!(resolve_sidecar_exe(None, &exe_dir, &h), None);
+        // Дефолт: <exe_dir>/<artifact>.
+        let exe_default = exe_dir.join(&name);
+        fs::write(&exe_default, b"fake").unwrap();
+        assert_eq!(resolve_sidecar_exe(None, &exe_dir, &h), Some(exe_default.clone()));
+        // Явный путь (harness.json sidecarExe) приоритетнее дефолта.
+        let explicit = root.join("my-sidecar.exe");
+        fs::write(&explicit, b"fake").unwrap();
+        assert_eq!(
+            resolve_sidecar_exe(Some(explicit.to_str().unwrap()), &exe_dir, &h),
+            Some(explicit.clone())
+        );
+        // env RUI_SIDECAR_EXE — когда явного нет; явный приоритетнее env.
+        let env_exe = root.join("env-sidecar.exe");
+        fs::write(&env_exe, b"fake").unwrap();
+        std::env::set_var("RUI_SIDECAR_EXE", env_exe.to_str().unwrap());
+        assert_eq!(resolve_sidecar_exe(None, &exe_dir, &h), Some(env_exe.clone()));
+        assert_eq!(
+            resolve_sidecar_exe(Some(explicit.to_str().unwrap()), &exe_dir, &h),
+            Some(explicit.clone())
+        );
+        std::env::remove_var("RUI_SIDECAR_EXE");
+        // Дефолт из каталога харнесса (в exe_dir артефакта нет).
+        fs::remove_file(&exe_default).unwrap();
+        let h_exe = h.join(&name);
+        fs::write(&h_exe, b"fake").unwrap();
+        assert_eq!(resolve_sidecar_exe(None, &exe_dir, &h), Some(h_exe.clone()));
+        // Явный путь на несуществующий файл → следующий кандидат; ничего нет → None.
+        fs::remove_file(&h_exe).unwrap();
+        assert_eq!(resolve_sidecar_exe(Some("/nonexistent/x.exe"), &exe_dir, &h), None);
+    }
+
+    /// P3.5b: имя артефакта соответствует платформенному соглашению build-sea.mjs.
+    #[test]
+    fn sea_artifact_name_platform_shape() {
+        let name = sea_artifact_name();
+        assert!(name.starts_with("rui-harness-"), "префикс имени: {}", name);
+        assert!(name.contains("x64") || name.contains("aarch64"), "архитектура в имени: {}", name);
+        if std::env::consts::OS == "windows" {
+            assert!(name.ends_with(".exe"), "exe-расширение на windows: {}", name);
+        }
+    }
+
     #[test]
     fn mask_log_line_hides_secrets() {
         let line = "key=sk-abc123456789012345 token Bearer abcdefghijklmnop ghp_abcdefghijklmnopqrstuvwxyz api_key=supersecret123 hex=0123456789abcdef0123456789abcdef end";
@@ -737,12 +851,14 @@ mod tests {
             node_bin: "node".to_string(),
             config_path: h.join("config.json"),
             log_file: d.join("sidecar.log"),
+            sidecar_exe: None,
         };
         let m = SidecarManager::with_config(d.clone(), cfg);
         let st = m.status();
         assert_eq!(st.state, "stopped");
         assert_eq!(st.harness_dir, Some(h.display().to_string()));
         assert_eq!(st.node_bin.as_deref(), Some("node"));
+        assert_eq!(st.artifact.as_deref(), Some("node"), "без SEA-артефакта тип = node");
     }
 
     #[test]
@@ -776,6 +892,7 @@ mod tests {
             node_bin: node_bin.clone(),
             config_path: h.join("config.json"),
             log_file: d.join("sidecar.log"),
+            sidecar_exe: None,
         };
         let m = SidecarManager::with_config(d.clone(), cfg);
         let st = m.start();

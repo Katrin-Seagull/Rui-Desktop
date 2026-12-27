@@ -123,6 +123,8 @@
         ["Состояние", st.state],
         ["PID", st.pid || "—"],
         ["Каталог харнесса", st.harness_dir || "—"],
+        // P3.5b: тип артефакта — SEA-exe (single-exe, node не нужен) или node + cli.js.
+        ["Артефакт", st.artifact === "sea-exe" ? "SEA-exe (без node)" : st.artifact === "node" ? "node + cli.js" : "—"],
         ["Node", st.node_bin || "—"],
         ["Конфиг харнесса", st.config_path || "—"],
         ["Журнал", st.log_file || "—"],
