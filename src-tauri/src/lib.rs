@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    Emitter, Listener, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 // P3.5: sidecar харнесса rui-harness (панель «Руки»). Модуль не зависит от
@@ -1409,6 +1409,59 @@ pub fn run() {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     let (res, _) = run_update_check(&handle).await;
                     let _ = handle.emit("updater://startup-check", &res);
+                });
+            }
+
+            // P4-fix ACL: событийный мост для updater-команд с удалённого origin.
+            // Tauri v2 не разрешает кастомные команды (snake_case) через capability
+            // для remote-origin (валидатор идентификаторов запрещает подчёркивания),
+            // поэтому check/download/install/status из удалённого UI идут через
+            // события: "rui-updater-cmd" {id, cmd} -> "rui-updater-result" {id, result}.
+            {
+                let handle = app.handle().clone();
+                app.listen("rui-updater-cmd", move |msg| {
+                    let payload: serde_json::Value =
+                        serde_json::from_str(msg.payload()).unwrap_or_default();
+                    let cmd = payload
+                        .get("cmd")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let id = payload.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                    let h = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let result = match cmd.as_str() {
+                            "check" => {
+                                let (res, _) = run_update_check(&h).await;
+                                serde_json::to_value(res).unwrap_or_else(|_| {
+                                    serde_json::json!({"ok": false, "error": "результат проверки не сериализуется"})
+                                })
+                            }
+                            "status" => serde_json::to_value(update_check_status(h.clone()))
+                                .unwrap_or_else(|_| {
+                                    serde_json::json!({"ok": false, "error": "статус не сериализуется"})
+                                }),
+                            "download" => {
+                                let st = h.state::<Mutex<PendingUpdate>>();
+                                match update_download(h.clone(), st).await {
+                                    Ok(v) => v,
+                                    Err(e) => serde_json::json!({"ok": false, "error": e}),
+                                }
+                            }
+                            "install" => {
+                                let st = h.state::<Mutex<PendingUpdate>>();
+                                match update_install(h.clone(), st).await {
+                                    Ok(v) => v,
+                                    Err(e) => serde_json::json!({"ok": false, "error": e}),
+                                }
+                            }
+                            other => serde_json::json!({"ok": false, "error": format!("неизвестная команда: {}", other)}),
+                        };
+                        let _ = h.emit(
+                            "rui-updater-result",
+                            serde_json::json!({"id": id, "result": result}),
+                        );
+                    });
                 });
             }
 
