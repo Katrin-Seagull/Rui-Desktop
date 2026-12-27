@@ -1,0 +1,198 @@
+/* voice.css — стили оверлея «Разговор» (P4, голосовой режим).
+   Палитра и типографика — как в hands.html (те же CSS-переменные :root,
+   с фолбэками, чтобы файл жил и сам по себе). Адаптив: окно приложения
+   может быть маленьким (minWidth 420 по tauri.conf.json) — модал тянется
+   на всю ширину с отступами, транскрипт скроллится. */
+
+.rv-hidden { display: none !important; }
+
+#rv-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text, #e3e3e3);
+}
+
+.rv-modal {
+  width: min(680px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel, #1e1f20);
+  border: 1px solid var(--border, #3c4043);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* --- шапка --- */
+.rv-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border, #3c4043);
+  background: var(--panel, #1e1f20);
+  flex: 0 0 auto;
+}
+.rv-status { font-size: 14px; font-weight: 600; }
+.rv-spacer { flex: 1; }
+.rv-muted { color: var(--muted, #9aa0a6); }
+.rv-small { font-size: 12px; line-height: 1.45; }
+.rv-rtt { font-size: 12px; font-variant-numeric: tabular-nums; }
+.rv-iconbtn {
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #3c4043);
+  background: var(--panel2, #232426);
+  color: var(--text, #e3e3e3);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.2;
+}
+.rv-iconbtn:hover { border-color: var(--blue, #2f81f7); }
+
+/* --- статус-точка --- */
+.rv-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted, #9aa0a6); flex: 0 0 auto; }
+.rv-dot-idle { background: var(--muted, #9aa0a6); }
+.rv-dot-warn { background: var(--yellow, #d29922); }
+.rv-dot-error { background: var(--red, #f85149); }
+.rv-dot-listen { background: var(--blue, #2f81f7); animation: rv-pulse 1.6s ease-in-out infinite; }
+.rv-dot-think { background: var(--yellow, #d29922); animation: rv-pulse 1s ease-in-out infinite; }
+.rv-dot-speak { background: var(--green, #3fb950); animation: rv-pulse 0.8s ease-in-out infinite; }
+@keyframes rv-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* --- экраны --- */
+.rv-screen { padding: 16px 18px; overflow-y: auto; flex: 1 1 auto; }
+.rv-screen h2 { font-size: 15px; margin: 0 0 10px; }
+.rv-text { font-size: 13.5px; line-height: 1.5; margin: 6px 0; }
+.rv-list { margin: 6px 0 6px 18px; padding: 0; }
+.rv-list li { margin: 5px 0; }
+.rv-checkline { display: flex; gap: 10px; align-items: flex-start; margin: 14px 0; font-size: 13.5px; line-height: 1.45; cursor: pointer; }
+.rv-checkline input { margin-top: 3px; }
+.rv-actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+
+.rv-input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #3c4043);
+  background: var(--bg, #131314);
+  color: var(--text, #e3e3e3);
+  font-size: 13.5px;
+  margin: 6px 0;
+}
+.rv-input:focus { outline: none; border-color: var(--blue, #2f81f7); }
+
+button.rv-primary {
+  padding: 9px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--blue, #2f81f7);
+  background: var(--blue, #2f81f7);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 13.5px;
+}
+button.rv-primary:disabled { opacity: 0.5; cursor: default; }
+button.rv-primary:hover:not(:disabled) { filter: brightness(1.1); }
+.rv-screen button:not(.rv-primary) {
+  padding: 9px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #3c4043);
+  background: var(--panel2, #232426);
+  color: var(--text, #e3e3e3);
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 13.5px;
+}
+.rv-danger { border-color: var(--red, #f85149) !important; color: #ffb4ab !important; }
+
+/* --- баннер ошибок/предупреждений --- */
+.rv-banner {
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  margin-bottom: 10px;
+  word-break: break-word;
+}
+.rv-banner-err { background: #2d1416; border: 1px solid var(--red, #f85149); color: #ffb4ab; }
+.rv-banner-ok { background: #12261a; border: 1px solid #2ea04366; color: #7ee2a8; }
+
+/* --- транскрипт --- */
+.rv-transcript {
+  min-height: 180px;
+  max-height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--border, #3c4043);
+  border-radius: 10px;
+  background: var(--bg, #131314);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rv-bubble { border-radius: 10px; padding: 8px 12px; max-width: 92%; }
+.rv-bubble-user { align-self: flex-end; background: #1c2d4a; border: 1px solid #2f81f755; }
+.rv-bubble-assistant { align-self: flex-start; background: var(--panel2, #232426); border: 1px solid var(--border, #3c4043); }
+.rv-bubble-muted { opacity: 0.7; font-style: italic; }
+.rv-bhead { font-size: 11px; color: var(--muted, #9aa0a6); margin-bottom: 3px; }
+.rv-btext { font-size: 13.5px; line-height: 1.45; word-break: break-word; white-space: pre-wrap; }
+
+.rv-partial {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--muted, #9aa0a6);
+  font-style: italic;
+  min-height: 18px;
+  word-break: break-word;
+}
+
+/* --- панель управления --- */
+.rv-controls { display: flex; align-items: center; gap: 14px; margin-top: 12px; flex-wrap: wrap; }
+#rv-indicator { flex: 0 0 auto; }
+.rv-ctrl-buttons { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; flex-wrap: wrap; }
+.rv-ctrl {
+  min-width: 44px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #3c4043);
+  background: var(--panel2, #232426);
+  color: var(--text, #e3e3e3);
+  cursor: pointer;
+  font-size: 15px;
+}
+.rv-ctrl:disabled { opacity: 0.5; cursor: default; }
+.rv-muted-btn { border-color: var(--yellow, #d29922); }
+.rv-ctrl-wide { flex: 0 1 auto; white-space: nowrap; }
+.rv-select {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #3c4043);
+  background: var(--panel2, #232426);
+  color: var(--text, #e3e3e3);
+  font-size: 13px;
+  max-width: 220px;
+}
+.rv-hotkeys { margin: 10px 0 0; }
+
+/* --- настройки --- */
+.rv-field { display: block; margin: 12px 0; font-size: 13.5px; }
+.rv-field > span { display: block; margin-bottom: 4px; color: var(--muted, #9aa0a6); font-size: 12.5px; }
+
+/* --- адаптив: маленькое окно --- */
+@media (max-width: 520px) {
+  #rv-overlay { padding: 8px; }
+  .rv-modal { border-radius: 10px; }
+  .rv-screen { padding: 12px; }
+  .rv-transcript { max-height: 40vh; min-height: 140px; }
+  .rv-ctrl-wide { flex: 1 1 100%; }
+  .rv-select { max-width: 100%; flex: 1 1 100%; }
+}

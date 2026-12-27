@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Rui — Руки</title>
+  <!-- P4: стили оверлея голосового режима «Разговор» -->
+  <link rel="stylesheet" href="voice.css" />
   <style>
     :root { --bg:#131314; --panel:#1e1f20; --panel2:#232426; --border:#3c4043; --text:#e3e3e3; --muted:#9aa0a6; --blue:#2f81f7; --green:#3fb950; --red:#f85149; --yellow:#d29922; }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
@@ -52,6 +54,7 @@
     <button id="btn-start" class="primary">Запустить</button>
     <button id="btn-stop">Остановить</button>
     <button id="btn-refresh">Обновить</button>
+    <button id="btn-voice" title="Голосовой разговор — тонкий WS-клиент /hub/voice/ws">🎙 Разговор</button>
   </header>
   <main>
     <div class="card" id="card-sidecar">
@@ -292,6 +295,24 @@
     } else {
       refreshAll();
     }
+
+    // P4: голосовой режим (тонкий WS-клиент /hub/voice/ws, всё вычисление на
+    // сервере). Модуль грузится отдельно (<script type="module" src="voice.js">);
+    // если он не загрузился — честное сообщение, а не молчаливо мёртвая кнопка.
+    $("btn-voice").onclick = () => {
+      if (window.__RUI_VOICE__ && window.__RUI_VOICE__.open) {
+        window.__RUI_VOICE__.open();
+      } else {
+        const d = document.createElement("div");
+        d.className = "errbox";
+        d.style.cssText = "position:fixed;top:64px;right:18px;z-index:99;max-width:360px";
+        d.textContent = "Модуль голосового режима не загрузился (voice.js). Проверьте консоль WebView2 на ошибки загрузки.";
+        document.body.appendChild(d);
+        setTimeout(() => d.remove(), 8000);
+      }
+    };
   </script>
+  <!-- P4: модуль голосового режима (ES module; тянет чистую логику из voice-logic.mjs) -->
+  <script type="module" src="voice.js"></script>
 </body>
 </html>
