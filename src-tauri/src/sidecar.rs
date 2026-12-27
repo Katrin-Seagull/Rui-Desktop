@@ -174,7 +174,7 @@ fn mask_patterns() -> &'static Vec<(Regex, &'static str)> {
             (Regex::new(r"github_pat_[A-Za-z0-9_]{20,}").unwrap(), "github_pat_***"),
             (Regex::new(r"xox[bpars]-[A-Za-z0-9\-]{10,}").unwrap(), "xox***"),
             (
-                Regex::new(r#"(?i)(api[_-]?key|token|secret|password)(["':=\s]+)[^\s"',;}{)]{6,}"#).unwrap(),
+                Regex::new(r#"(?i)(api[_-]?key|token|secret|password)(["':=\s]+)(?!bearer\b)[^\s"',;}{)]{6,}"#).unwrap(),
                 "$1$2***",
             ),
         ]
