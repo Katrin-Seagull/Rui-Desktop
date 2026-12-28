@@ -774,6 +774,21 @@ fn list_runs(state: State<'_, Arc<AppState>>) -> Vec<RunReport> {
     state.runs.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
+// P4.1: camelCase-алиасы для remote-origin UI. Tauri v2 проверяет команды с
+// удалённого origin по ACL, а идентификаторы permission не могут содержать '_'.
+// Тонкие обёртки дают те же данные под валидными camelCase-именами команд.
+#[allow(non_snake_case)]
+#[tauri::command]
+fn listScenarios(state: State<'_, Arc<AppState>>) -> Vec<Scenario> {
+    list_scenarios(state)
+}
+
+#[allow(non_snake_case)]
+#[tauri::command]
+fn listRuns(state: State<'_, Arc<AppState>>) -> Vec<RunReport> {
+    list_runs(state)
+}
+
 #[tauri::command]
 fn set_quiet_mode(state: State<'_, Arc<AppState>>, enabled: bool) {
     state.quiet_mode.store(enabled, Ordering::SeqCst);
@@ -1362,9 +1377,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_info,
             list_scenarios,
+            listScenarios,
             save_scenario,
             delete_scenario,
             list_runs,
+            listRuns,
             set_quiet_mode,
             stop_current_run,
             run_scenario_now,

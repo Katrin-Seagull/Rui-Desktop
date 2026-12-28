@@ -1,0 +1,45 @@
+# P4.1: ACL-манифест приложения Rui Desktop.
+# Как только у приложения есть ACL-манифест, Tauri v2 проверяет команды
+# ВСЕХ origin (включая локальные), поэтому allow-local-commands перечисляет
+# все команды приложения, а удалённый UI получает только чтение сценариев
+# и отчётов через camelCase-алиасы (allow-remote-scenarios).
+
+[[permission]]
+identifier = "allow-local-commands"
+description = "Все команды приложения для локальных окон Rui Desktop"
+commands.allow = [
+  "get_system_info",
+  "list_scenarios",
+  "listScenarios",
+  "save_scenario",
+  "delete_scenario",
+  "list_runs",
+  "listRuns",
+  "set_quiet_mode",
+  "stop_current_run",
+  "run_scenario_now",
+  "check_proxy_ip",
+  "check_server_health",
+  "check_updates",
+  "open_external_url",
+  "open_hub",
+  "harness_sidecar_status",
+  "harness_sidecar_start",
+  "harness_sidecar_stop",
+  "harness_status",
+  "harness_reindex",
+  "harness_memory_list",
+  "open_hands",
+  "update_check_status",
+  "update_check",
+  "update_download",
+  "update_install",
+]
+
+[[permission]]
+identifier = "allow-remote-scenarios"
+description = "Чтение сценариев и отчётов из удалённого UI Rui (camelCase-алиасы)"
+commands.allow = [
+  "listScenarios",
+  "listRuns"
+]
