@@ -923,3 +923,112 @@ aside#sidebar.sidebar-collapsed #project-block { display: none; }
   .approval-card { padding: 8px 10px; }
   .approval-actions button { flex: 1; }
 }
+
+/* ---------- Этап 5: «Модели и API» — кнопка сайдбара, панель, чип модели ---------- */
+#btn-models {
+  background: none;
+  border: none;
+  color: var(--dsw-extra-label-tertiary);
+  cursor: pointer;
+  font: 12px var(--dsw-font-ui);
+  padding: 2px 0;
+  transition: color .1s ease;
+}
+#btn-models:hover { color: var(--dsw-alias-label-primary); }
+
+/* Панель: text/password-инпуты в том же стиле, что .h-form input */
+.sp-section[data-section="models"] input[type="text"],
+.sp-section[data-section="models"] input[type="password"] {
+  flex: 1;
+  min-width: 160px;
+  max-width: 340px;
+  padding: 6px 9px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+.sp-section[data-section="models"] select { max-width: 260px; }
+#sp-key-status.sp-key-ok { color: var(--dsw-alias-state-success-primary); }
+#sp-key-status.sp-key-missing { color: var(--dsw-alias-state-warn-primary); }
+#sp-models-msg.sp-models-ok { color: var(--dsw-alias-state-success-primary); }
+#sp-models-msg.sp-models-err { color: var(--dsw-alias-state-error-primary); }
+
+/* Чип модели в composer: компактный select рядом с #mode-seg (первая строка composer'а) */
+#model-chip {
+  max-width: 190px;
+  padding: 4px 6px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+/* ---------- Этап 5: голос — «× Отмена», подпись «Распознаю…» ---------- */
+#voice-cancel-button {
+  padding: 0 10px;
+  height: 36px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#voice-cancel-button:hover { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
+#voice-stt-label { font-size: 12px; color: var(--dsw-alias-label-secondary); white-space: nowrap; padding: 0 2px; }
+
+/* ---------- Этап 5: тост uiToast (авто-скрытие через класс .show) ---------- */
+.ui-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%) translateY(8px);
+  z-index: 9999;
+  max-width: 92vw;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #2b2f36;
+  color: #f2f4f8;
+  border: 1px solid #4a5160;
+  font: 13px/1.4 system-ui, sans-serif;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s ease, transform .15s ease;
+}
+.ui-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.ui-toast-err { border-color: #e5484d; }
+.ui-toast-ok { border-color: #30a46c; }
+
+/* ---------- Этап 5: карточка «Модель не настроена» в колонке чата ---------- */
+.nokey-card {
+  align-self: stretch;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border: 0.5px solid var(--dsw-alias-state-warn-primary);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.nokey-title { font-size: 14px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.nokey-text { font-size: 13px; line-height: 1.45; color: var(--dsw-alias-label-secondary); word-break: break-word; }
+.nokey-btn {
+  align-self: flex-start;
+  padding: 6px 14px;
+  border-radius: var(--dsw-radius-sm);
+  border: none;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-bg-base);
+  font: 500 13px/20px var(--dsw-font-ui);
+  cursor: pointer;
+}
+.nokey-btn:hover { opacity: .9; }

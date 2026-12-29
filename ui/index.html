@@ -56,6 +56,10 @@
       <div id="update-plate" class="hidden"></div>
       <div class="sidebar-bottom">
         <span id="who"></span>
+        <!-- Этап 5: точка входа панели «Модели и API» (провайдер, ключ, модель).
+             В local-mode — видимая кнопка сайдбара рядом с #who; в хаб-режиме
+             клик честно сообщает, что настройки моделей доступны в локальном режиме. -->
+        <button id="btn-models" type="button" title="Модели и API: провайдер, ключ, модель">⚙ Модели и API</button>
         <button id="btn-agent" type="button" title="Агент: оркестрация и дерево прогресса (P2 V2)">Агент</button>
         <button id="btn-harness" type="button" title="Конфиг и журнал харнесса (rui-harness)">Харнесс</button>
         <button id="btn-watchdog" type="button" title="Watchdog: состояние проверок сервера">Watchdog</button>
@@ -106,6 +110,9 @@
             <button type="button" class="sp-nav-btn" data-section="sampling">Сэмплинг</button>
             <button type="button" class="sp-nav-btn" data-section="theme">Тема</button>
             <button type="button" class="sp-nav-btn" data-section="telemetry">Телеметрия</button>
+            <!-- Этап 5: секция «Модели и API» — пресеты провайдеров, Base URL, API key
+                 (password + показать/скрыть + статус keyStatus), модель с datalist. -->
+            <button type="button" class="sp-nav-btn" data-section="models">Модели и API</button>
           </nav>
           <div class="sp-body">
             <div class="sp-section active" data-section="assistant">
@@ -143,6 +150,42 @@
               </div>
               <div class="sp-hint">Только технические ошибки без ваших переписок и ключей.</div>
             </div>
+            <!-- Этап 5: «Модели и API» (local-mode). Данные — из GET /api/settings при
+                 открытии панели (app.js: openModelsPanel/refreshLocalSettings);
+                 «Проверить и сохранить» → POST /api/settings → GET /api/settings →
+                 inline-статус «Сохранено, активная модель: X» или текст ошибки сервера.
+                 Ключ обратно с демона не приходит: пустое поле = оставить сохранённый. -->
+            <div class="sp-section" data-section="models">
+              <div class="sp-row">
+                <label>Провайдер <select id="sp-provider" title="Пресет провайдера"></select></label>
+              </div>
+              <div class="sp-row">
+                <label>Base URL <input id="sp-base-url" type="text" placeholder="http://192.168.159.216:4000" autocomplete="off"></label>
+              </div>
+              <div class="sp-row">
+                <label>API Key <input id="sp-api-key" type="password" placeholder="пусто = оставить сохранённый ключ" autocomplete="off"></label>
+                <button id="sp-key-toggle" type="button" class="secondary" title="Показать ключ">👁</button>
+                <span id="sp-key-status" class="sp-hint"></span>
+              </div>
+              <div class="sp-row">
+                <label>Модель <input id="sp-model" type="text" list="sp-model-list" placeholder="qwen4-35b-a3b" autocomplete="off"></label>
+                <datalist id="sp-model-list"></datalist>
+              </div>
+              <!-- Интеграция (lead, Этап 5): хаб Rui — URL и токен для телеметрии,
+                   голосового STT и конвертации документов через прокси демона.
+                   Токен обратно не приходит: пусто = оставить сохранённый. -->
+              <div class="sp-row">
+                <label>Hub URL <input id="sp-hub-url" type="text" placeholder="https://… — сервер Rui (голос, конвертация, телеметрия)" autocomplete="off"></label>
+              </div>
+              <div class="sp-row">
+                <label>Hub token <input id="sp-hub-token" type="password" placeholder="пусто = оставить сохранённый токен" autocomplete="off"></label>
+                <span id="sp-hub-status" class="sp-hint"></span>
+              </div>
+              <div class="sp-row">
+                <button id="sp-models-save" type="button">Проверить и сохранить</button>
+              </div>
+              <p id="sp-models-msg" class="sp-hint hidden"></p>
+            </div>
           </div>
         </div>
         <div id="composer">
@@ -153,6 +196,11 @@
             <button id="mode-plan" type="button" class="seg-btn" title="Plan — только чтение, без действий">Plan</button>
             <button id="mode-build" type="button" class="seg-btn" title="Build — действия и инструменты">Build</button>
           </div>
+          <!-- Этап 5: быстрый переключатель модели — модели активного провайдера
+               (GET /api/settings, кеш LOCAL.settings; обновляется при открытии панели
+               и после смены). on change → POST /api/model {provider, model}; чат НЕ сбрасывается.
+               Виден только в local-mode (app.js: renderModelChip). -->
+          <select id="model-chip" class="hidden" title="Модель: быстрый переключатель"></select>
           <button id="btn-settings" type="button" title="Ручки ответа (температура, thinking…)">⚙</button>
           <!-- P2 G3: голосовой ввод — запись → STT → текст в поле ввода (НЕ авто-отправка).
                Во время записи/расшифровки кнопка disabled+флаг; остановка — voice-stop-button. -->
@@ -160,7 +208,12 @@
           <span id="voice-rec-indicator" class="hidden" title="Идёт запись">
             <span class="rec-dot"></span><span id="voice-rec-timer">0:00</span>
           </span>
-          <button id="voice-stop-button" type="button" class="hidden" title="Остановить запись">⏹ стоп</button>
+          <!-- Этап 5: кнопки записи — «× Отмена» (сброс без STT) и «✓ Готово» (остановить +
+               расшифровать); лимит 120 с — авто-стоп. Во время обработки — подпись
+               «Распознаю…» (#voice-stt-label) и disabled-микрофон. -->
+          <button id="voice-cancel-button" type="button" class="hidden" title="Отменить запись">×</button>
+          <button id="voice-stop-button" type="button" class="hidden" title="Остановить запись и расшифровать">✓ Готово</button>
+          <span id="voice-stt-label" class="hidden" title="Распознавание речи">Распознаю…</span>
           <textarea id="input" rows="1" placeholder="Сообщение… (Enter — отправить, Shift+Enter — перенос)"></textarea>
           <button id="btn-send" type="button" title="Отправить">➤</button>
           <button id="btn-stop" type="button" title="Остановить генерацию" class="hidden">■</button>

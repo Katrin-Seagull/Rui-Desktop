@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 // daemon.js — Этап 4: локальный демон для панели Rui-Desktop («руки и глазки»).
 //
-// Запуск: node daemon.js --port 0|N --token <secret> --workspace <dir> [--config <путь>]
+// Запуск: node daemon.js --port 0|N --token <secret> --workspace <dir> [--config <путь>] [--data-dir <dir>]
 // Бинд только на 127.0.0.1. После бинда печатает В STDOUT РОВНО ОДНУ строку:
 //   RUI_DAEMON_READY {"port":<port>,"pid":<pid>}
 // (префиксная строка + машиночитаемый JSON; всё служебное — только в stderr).
+//
+// Этап 5 (DATA_DIR): все ИЗМЕНЯЕМЫЕ артефакты — строго в --data-dir (фолбэк process.cwd(),
+// dev): config.json (первый запуск — копия HARNESS_ROOT/config.template.json), secrets.json
+// (литеральные ключи провайдеров), sessions/, audit/ (+ очередь телеметрии pending-errors.jsonl),
+// SQLite-каталоги project-index/project-memory (через env HARNESS_TOOLS_CONFIG в DATA_DIR).
+// Код (src/, scripts/) остаётся read-only в HARNESS_ROOT.
 //
 // Zero npm deps: node:http, node:crypto, node:child_process, node:fs + внутренние
 // ESM-модули src/. Auth на всех /api/*: Authorization: Bearer <token> ЛИБО ?token=
@@ -12,6 +18,9 @@
 //
 // Эндпоинты (все ответы JSON, UTF-8):
 //   GET  /api/status                     → {version, workspace, mode, mcp, eyes, index}
+//   GET  /api/settings                   → сводка провайдеров/моделей (ключи — только маскированный хвост)
+//   POST /api/settings {…}               → провайдер/модель/ключ/hub.url; hot-reload БЕЗ перезапуска
+//   POST /api/model {provider, model}    → переключение активной модели посреди чата
 //   POST /api/workspace {path, reindex?} → смена рабочей папки (reindex — fail-open)
 //   POST /api/mode {mode}                → 'plan'|'build' (иначе 400)
 //   POST /api/chat/send {sessionId?, text} → запуск хода; ответ {sessionId}
@@ -50,7 +59,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Provider, resolveApiKey } from './provider.js';
+import { Provider, resolveApiKey, applyProviderUpdate } from './provider.js';
 import { buildTools } from './tools.js';
 import { SessionStore, eventsToMessages } from './session.js';
 import { buildSystemPrompt } from './system.js';
@@ -58,6 +67,7 @@ import { AgentLoop } from './loop.js';
 import { AuditLog } from './audit.js';
 import { connectMcpServers } from './mcp.js';
 import { normalizeMode } from './safety.js';
+import { initTelemetry } from './telemetry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS_ROOT = path.resolve(__dirname, '..');
@@ -67,6 +77,14 @@ const MAX_BODY_BYTES = 10 * 1024 * 1024; // потолок тела запрос
 const APPROVAL_TIMEOUT_MS = 120000;      // fail-closed: нет ответа 120 с → отказ
 const HUB_TIMEOUT_MS = 15000;            // таймаут реверс-прокси на хаб
 const INDEX_CACHE_MS = 15000;            // кэш index_status в /api/status
+
+// Этап 5: пресет-модели провайдеров для /api/settings (константа; UI может вводить
+// и произвольную строку). Честный минимум: модели, которые реально обслуживает
+// развёртывание; текущая модель провайдера добавляется принудительно (см. _modelsFor).
+const PROVIDER_MODEL_PRESETS = {
+  gateway: ['qwen4-35b-a3b'],
+  'rui-local': ['local'],
+};
 
 function pkgVersion() {
   try {
@@ -156,15 +174,53 @@ function validateConfig(cfg) {
 }
 
 function parseArgs(argv) {
-  const out = { port: 0, token: null, workspace: null, config: null };
+  const out = { port: 0, token: null, workspace: null, config: null, dataDir: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') out.port = Number(argv[++i]);
     else if (a === '--token') out.token = argv[++i];
     else if (a === '--workspace') out.workspace = argv[++i];
     else if (a === '--config') out.config = argv[++i];
+    else if (a === '--data-dir') out.dataDir = argv[++i];
   }
   return out;
+}
+
+/**
+ * Этап 5: SQLite-каталоги project-index/project-memory — в DATA_DIR, не в HARNESS_ROOT
+ * (в bundle HARNESS_ROOT read-only). Механизм — env HARNESS_TOOLS_CONFIG записи
+ * mcpServers: копируем tools-конфиг в DATA_DIR/mcp/tools.config.json и перенаправляем
+ * projectIndex.indexDir / projectMemory.storePath (пустые значения в оригинале =
+ * дефолт <harness>/data/... — именно его и выносим). Если оригинал нечитаем —
+ * минимальный конфиг (пустые allowedRoots = индексирование запрещено, fail-closed)
+ * + честный warn. Серверы без HARNESS_TOOLS_CONFIG не трогаем (минимальное вмешательство).
+ */
+function rewriteMcpDataPaths(cfg, dataDir) {
+  if (!dataDir || !cfg || !Array.isArray(cfg.mcpServers)) return;
+  const TARGETS = new Set(['project-index', 'project-memory']);
+  for (const srv of cfg.mcpServers) {
+    if (!srv || typeof srv !== 'object' || !TARGETS.has(srv.name)) continue;
+    if (!srv.env || typeof srv.env !== 'object' || typeof srv.env.HARNESS_TOOLS_CONFIG !== 'string') continue;
+    try {
+      let toolsCfg = {};
+      try {
+        toolsCfg = JSON.parse(fs.readFileSync(srv.env.HARNESS_TOOLS_CONFIG, 'utf8').replace(/^\uFEFF/, ''));
+        if (!toolsCfg || typeof toolsCfg !== 'object' || Array.isArray(toolsCfg)) toolsCfg = {};
+      } catch {
+        process.stderr.write(`[daemon] tools-конфиг «${srv.name}» нечитаем (${srv.env.HARNESS_TOOLS_CONFIG}) — пишу минимальный (fail-closed: индексирование запрещено)\n`);
+      }
+      if (!toolsCfg.projectIndex || typeof toolsCfg.projectIndex !== 'object') toolsCfg.projectIndex = {};
+      if (!toolsCfg.projectMemory || typeof toolsCfg.projectMemory !== 'object') toolsCfg.projectMemory = {};
+      toolsCfg.projectIndex.indexDir = path.join(dataDir, 'data', 'p33-index');
+      toolsCfg.projectMemory.storePath = path.join(dataDir, 'data', 'p33-memory', 'memory.sqlite3');
+      const dst = path.join(dataDir, 'mcp', 'tools.config.json');
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, JSON.stringify(toolsCfg, null, 2), 'utf8');
+      srv.env.HARNESS_TOOLS_CONFIG = dst;
+    } catch (e) {
+      process.stderr.write(`[daemon] не удалось перенести tools-конфиг «${srv.name}» в data-dir: ${(e && e.message) || e}\n`);
+    }
+  }
 }
 
 /** Прочитать тело запроса с потолком размера. Бросает при превышении/ошибке. */
@@ -222,6 +278,9 @@ class Daemon {
     this.opts = opts;
     this.token = opts.token;
     this.mode = 'build'; // этап 4: режим по умолчанию — build (как раньше)
+    // Этап 5: DATA_DIR (резолвит main()) и secrets.json (загружается в init()).
+    this.dataDir = opts.dataDir || process.cwd();
+    this.secrets = { providers: {}, hub: {} };
     this.sessions = new Map();      // sessionId -> {id, loop, sse:Set<res>, running, lastActive}
     this.pendingApprovals = new Map(); // approvalId -> {resolve, timer, name, sessionId}
     this.mcpServers = [];
@@ -235,6 +294,9 @@ class Daemon {
 
   init(cfg) {
     this.cfg = cfg;
+    // Этап 5: каталог данных создаём (на случай запуска в обход main-резолва).
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    this.secrets = this._loadSecrets();
     const ws = path.resolve(this.opts.workspace || cfg.safety.workspaceRoot);
     cfg.safety.workspaceRoot = ws; // рантайм-копия: --workspace приоритетнее конфига
     // Этап 4: в демоне мутации ВСЕГДА через confirm (Reviewing Gate принудительно включён;
@@ -242,28 +304,96 @@ class Daemon {
     cfg.safety.reviewingGate = true;
 
     this.providerCfg = cfg.providers[cfg.activeProvider];
-    const apiKey = resolveApiKey(this.providerCfg, {
-      fsRead: (p) => fs.readFileSync(p.startsWith('~') ? path.join(process.env.USERPROFILE || '', p.slice(1)) : p, 'utf8'),
-    });
+    const apiKey = this._resolveApiKeyFor(cfg.activeProvider);
     this.provider = new Provider(this.providerCfg, apiKey);
 
     this._rebuildWorkspaceParts();
+
+    // Этап 5: телеметрия — очередь pending-errors.jsonl в DATA_DIR/audit (не в коде).
+    // Global-хендлеры (installGlobalHandlers) НЕ ставим: жизненным циклом демона
+    // управляет sidecar; семантика падения процесса — вне объёма Этапа 5.
+    try {
+      const tel = initTelemetry(cfg, { version: pkgVersion(), auditDir: this._auditDir() });
+      tel.flushPending().catch(() => {});
+    } catch (e) {
+      process.stderr.write(`[daemon] телеметрия не инициализирована: ${(e && e.message) || e}\n`);
+    }
+  }
+
+  /** Каталог аудита: DATA_DIR/audit (абсолютный cfg.audit.dir — явный override). */
+  _auditDir() {
+    const d = this.cfg && this.cfg.audit && this.cfg.audit.dir;
+    return d && path.isAbsolute(d) ? d : path.join(this.dataDir, 'audit');
+  }
+
+  /** Каталог сессий: DATA_DIR/sessions (абсолютный cfg.session.dir — явный override). */
+  _sessionsDir() {
+    const d = this.cfg && this.cfg.session && this.cfg.session.dir;
+    return d && path.isAbsolute(d) ? d : path.join(this.dataDir, 'sessions');
+  }
+
+  // ---------- secrets.json (DATA_DIR): литеральные ключи провайдеров ----------
+
+  _secretsFile() {
+    return path.join(this.dataDir, 'secrets.json');
+  }
+
+  _loadSecrets() {
+    try {
+      const s = JSON.parse(fs.readFileSync(this._secretsFile(), 'utf8'));
+      if (s && typeof s === 'object' && !Array.isArray(s)) {
+        return {
+          providers: s.providers && typeof s.providers === 'object' && !Array.isArray(s.providers) ? s.providers : {},
+          hub: s.hub && typeof s.hub === 'object' && !Array.isArray(s.hub) ? s.hub : {},
+        };
+      }
+    } catch { /* нет файла / битый JSON — пустые секреты (честный дефолт) */ }
+    return { providers: {}, hub: {} };
+  }
+
+  _saveSecrets() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.writeFileSync(this._secretsFile(), JSON.stringify(this.secrets, null, 2), 'utf8');
+  }
+
+  /**
+   * Эффективный ключ провайдера: env apiKeyEnv → файл-референс (apiKeyFile/apiKeyRef)
+   * → литерал cfg.apiKey → secrets.json (DATA_DIR). Ключ не логируется нигде.
+   */
+  _resolveApiKeyFor(name) {
+    const pc = (this.cfg.providers || {})[name] || {};
+    const fromEnvOrFile = resolveApiKey(pc, {
+      fsRead: (p) => fs.readFileSync(p.startsWith('~') ? path.join(process.env.USERPROFILE || '', p.slice(1)) : p, 'utf8'),
+    });
+    if (fromEnvOrFile) return fromEnvOrFile;
+    const sec = this.secrets.providers && this.secrets.providers[name];
+    return typeof sec === 'string' && sec.trim() ? sec : '';
   }
 
   /** Пересобрать части, зависящие от рабочей папки (tools, store, audit, system prompt). */
   _rebuildWorkspaceParts() {
     const ws = this.cfg.safety.workspaceRoot;
-    this.store = new SessionStore(path.resolve(ws, this.cfg.session?.dir || 'harness/sessions'));
-    this.audit = new AuditLog(
-      path.resolve(ws, this.cfg.audit?.dir || 'harness/audit'),
-      { enabled: this.cfg.audit?.enabled !== false },
-    );
+    // Этап 5: sessions/audit — строго в DATA_DIR (не в workspace и не в HARNESS_ROOT).
+    this.store = new SessionStore(this._sessionsDir());
+    this.audit = new AuditLog(this._auditDir(), { enabled: this.cfg.audit?.enabled !== false });
     this.systemPrompt = buildSystemPrompt(this.cfg, ws);
-    this.tools = buildTools({
-      workspaceRoot: ws,
+    this.tools = this._buildTools().concat(this.mcpTools);
+  }
+
+  /**
+   * Набор тулзов демона (общий для init и connectMcp). ctx.hubCfg/ctx.secrets —
+   * ЖИВЫЕ ссылки: POST /api/settings мутирует cfg.hub/secrets на месте, и тулз
+   * convert_doc видит обновлённые url/токен без пересборки тулзов.
+   */
+  _buildTools() {
+    return buildTools({
+      workspaceRoot: this.cfg.safety.workspaceRoot,
       commandTimeoutMs: this.cfg.safety.commandTimeoutMs,
       commandOutputCapChars: this.cfg.safety.commandOutputCapChars,
-    }).concat(this.mcpTools);
+      hubCfg: this.cfg.hub,
+      secrets: this.secrets,
+      toolResultCapChars: this.cfg.budget && this.cfg.budget.toolResultCapChars,
+    });
   }
 
   /**
@@ -282,11 +412,7 @@ class Daemon {
       this.mcpTools = res.tools;
       this.mcpErrors = res.errors;
       // Тулзы MCP должны попасть в схемы: пересобираем набор тулзов демона.
-      this.tools = buildTools({
-        workspaceRoot: this.cfg.safety.workspaceRoot,
-        commandTimeoutMs: this.cfg.safety.commandTimeoutMs,
-        commandOutputCapChars: this.cfg.safety.commandOutputCapChars,
-      }).concat(this.mcpTools);
+      this.tools = this._buildTools().concat(this.mcpTools);
     } catch (e) {
       this.mcpErrors = [`ошибка MCP-подсистемы: ${(e && e.message) || e}`];
       process.stderr.write(`[daemon] MCP-подсистема не поднялась: ${this.mcpErrors[0]} — демон работает без MCP-тулзов\n`);
@@ -339,6 +465,9 @@ class Daemon {
     if (!this.authed(req, u)) return this.json(res, 401, { error: 'unauthorized' });
 
     if (p === '/api/status' && req.method === 'GET') return this.json(res, 200, await this.status());
+    if (p === '/api/settings' && req.method === 'GET') return this.json(res, 200, this.settingsSummary());
+    if (p === '/api/settings' && req.method === 'POST') return this.setSettings(req, res);
+    if (p === '/api/model' && req.method === 'POST') return this.setModel(req, res);
     if (p === '/api/workspace' && req.method === 'POST') return this.setWorkspace(req, res);
     if (p === '/api/mode' && req.method === 'POST') return this.setMode(req, res);
     if (p === '/api/chat/send' && req.method === 'POST') return this.chatSend(req, res);
@@ -665,14 +794,201 @@ class Daemon {
     return this.json(res, 200, { ok: true, stopped });
   }
 
+  // ---------- /api/settings и /api/model (Этап 5) ----------
+
+  /**
+   * Маскированный хвост ключа для наружу: «sk-***1234» (префикс до дефиса + *** +
+   * последние 4 символа). Полный ключ НЕ отдаётся никогда.
+   */
+  _maskKeyTail(key) {
+    const k = String(key || '');
+    if (!k) return 'не задан';
+    if (k.length <= 8) return '***';
+    const m = k.match(/^([A-Za-z][A-Za-z0-9]{1,7})-/);
+    return `${m ? m[1] + '-' : ''}***${k.slice(-4)}`;
+  }
+
+  /** Пресет-модели провайдера + текущая модель (всегда включена). */
+  _modelsFor(name, pc) {
+    const set = new Set(PROVIDER_MODEL_PRESETS[name] || []);
+    if (pc && pc.model) set.add(pc.model);
+    return [...set];
+  }
+
+  /** Сводка для GET/POST /api/settings. Ключи НАРУЖУ НЕ ОТДАЮТСЯ — только маскированный хвост. */
+  settingsSummary() {
+    const cfg = this.cfg;
+    const providers = Object.entries(cfg.providers || {}).map(([name, pc]) => {
+      const p = pc && typeof pc === 'object' ? pc : {};
+      const item = {
+        name,
+        baseURL: typeof p.baseURL === 'string' ? p.baseURL : '',
+        model: typeof p.model === 'string' ? p.model : '',
+        models: this._modelsFor(name, p),
+        keyStatus: this._maskKeyTail(this._resolveApiKeyFor(name)),
+      };
+      if (typeof p.displayName === 'string' && p.displayName) item.displayName = p.displayName;
+      return item;
+    });
+    const activePc = (cfg.providers || {})[cfg.activeProvider] || {};
+    return {
+      providers,
+      activeProvider: cfg.activeProvider || null,
+      activeModel: typeof activePc.model === 'string' ? activePc.model : null,
+      hubUrl: cfg.hub && typeof cfg.hub.url === 'string' ? cfg.hub.url : '',
+      hubTokenSet: Boolean(this.secrets.hub && this.secrets.hub.token),
+    };
+  }
+
+  /**
+   * POST /api/settings {provider?, baseURL?, apiKey?, model?, hubUrl?}.
+   * Валидация → запись config.json (БЕЗ литерального ключа) + secrets.json (ключ)
+   * в DATA_DIR → применение в рантайме БЕЗ перезапуска (мутируем cfg, сбрасываем
+   * кэш ключа/клиента провайдера) → обновлённая сводка как GET /api/settings.
+   */
+  async setSettings(req, res) {
+    const body = await readJsonBody(req);
+    const cfg = this.cfg;
+    const errs = [];
+    let pname = null;
+    if (body.provider !== undefined) {
+      if (typeof body.provider !== 'string' || !body.provider.trim()) errs.push('provider должен быть непустой строкой');
+      else pname = body.provider.trim();
+    }
+    let baseURL = null;
+    if (body.baseURL !== undefined) {
+      if (typeof body.baseURL !== 'string' || !body.baseURL.trim()) errs.push('baseURL должен быть непустой строкой');
+      else {
+        baseURL = body.baseURL.trim();
+        if (!/^https?:\/\//i.test(baseURL)) errs.push('baseURL должен начинаться с http:// или https://');
+      }
+    }
+    let apiKey = null;
+    if (body.apiKey !== undefined) {
+      if (typeof body.apiKey !== 'string' || !body.apiKey.trim()) errs.push('apiKey должен быть непустой строкой (или не передавать)');
+      else apiKey = body.apiKey;
+    }
+    let model = null;
+    if (body.model !== undefined) {
+      if (typeof body.model !== 'string' || !body.model.trim()) errs.push('model должен быть непустой строкой');
+      else model = body.model.trim();
+    }
+    let hubUrl;
+    if (body.hubUrl !== undefined) {
+      if (typeof body.hubUrl !== 'string') errs.push('hubUrl должен быть строкой');
+      else hubUrl = body.hubUrl.trim();
+    }
+    let hubToken;
+    if (body.hubToken !== undefined) {
+      if (typeof body.hubToken !== 'string') errs.push('hubToken должен быть строкой');
+      else hubToken = body.hubToken.trim();
+    }
+    if (errs.length) return this.json(res, 400, { error: errs.join('; ') });
+
+    // Целевой провайдер: явный или активный. Новый провайдер — только с baseURL.
+    const target = pname || cfg.activeProvider;
+    if (!target || !cfg.providers || typeof cfg.providers !== 'object') {
+      return this.json(res, 400, { error: 'провайдер не задан и активный отсутствует' });
+    }
+    const isNew = !cfg.providers[target] || typeof cfg.providers[target] !== 'object';
+    if (isNew && !baseURL) {
+      return this.json(res, 400, { error: `новый провайдер «${target}» требует baseURL` });
+    }
+    const changed = [];
+    if (isNew) {
+      cfg.providers[target] = { baseURL, model: model || '' };
+      changed.push('provider_added');
+    } else {
+      const pc = cfg.providers[target];
+      if (baseURL) { pc.baseURL = baseURL; changed.push('baseURL'); }
+      if (model) { pc.model = model; changed.push('model'); }
+    }
+    if (apiKey) {
+      // Ключ — ТОЛЬКО в secrets.json (DATA_DIR); в config.json литерал не пишем.
+      this.secrets.providers[target] = apiKey;
+      this._saveSecrets();
+      changed.push('apiKey');
+    }
+    if (hubUrl !== undefined) {
+      if (!cfg.hub || typeof cfg.hub !== 'object') cfg.hub = {};
+      cfg.hub.url = hubUrl;
+      changed.push('hubUrl');
+    }
+    if (hubToken) {
+      // Токен хаба — как ключи провайдеров: ТОЛЬКО secrets.json (DATA_DIR), не config.json.
+      if (!this.secrets.hub || typeof this.secrets.hub !== 'object') this.secrets.hub = {};
+      this.secrets.hub.token = hubToken;
+      this._saveSecrets();
+      changed.push('hubToken');
+    }
+    // Рантайм БЕЗ перезапуска: активный провайдер — мутируем Provider на месте
+    // (applyProviderUpdate — сброс ключа/клиента) и обновляем providerCfg живых лупов.
+    if (target === cfg.activeProvider) this._rebuildActiveProvider();
+    this._persistConfig();
+    // Аудит: имена изменённых полей, БЕЗ значений (ключ не логируем).
+    this.audit.write({ type: 'settings_change', provider: target, fields: changed });
+    return this.json(res, 200, this.settingsSummary());
+  }
+
+  /**
+   * POST /api/model {provider, model}: переключение активной модели посреди чата.
+   * Модель живёт в cfg.providers[p].model (её читают Provider и лупы); мутируем
+   * in-memory, персистим в DATA_DIR/config.json, рантайм — без перезапуска.
+   */
+  async setModel(req, res) {
+    const body = await readJsonBody(req);
+    const provider = typeof body.provider === 'string' ? body.provider.trim() : '';
+    const model = typeof body.model === 'string' ? body.model.trim() : '';
+    if (!provider) return this.json(res, 400, { error: 'provider обязателен (непустая строка)' });
+    if (!model) return this.json(res, 400, { error: 'model обязателен (непустая строка)' });
+    const pc = (this.cfg.providers || {})[provider];
+    if (!pc || typeof pc !== 'object') return this.json(res, 400, { error: `провайдер не найден в конфиге: ${provider}` });
+    this.cfg.activeProvider = provider;
+    pc.model = model;
+    this._rebuildActiveProvider();
+    this._persistConfig();
+    this.audit.write({ type: 'model_change', provider, model });
+    return this.json(res, 200, { ok: true, activeProvider: provider, activeModel: model });
+  }
+
+  /**
+   * Этап 5: применить активного провайдера к рантайму БЕЗ перезапуска: мутируем
+   * существующий Provider (applyProviderUpdate — сброс ключа/клиента) и обновляем
+   * providerCfg-ссылки живых лупов (они держат прямые ссылки на объекты).
+   */
+  _rebuildActiveProvider() {
+    this.providerCfg = this.cfg.providers[this.cfg.activeProvider];
+    applyProviderUpdate(this.provider, this.providerCfg, this._resolveApiKeyFor(this.cfg.activeProvider));
+    for (const sess of this.sessions.values()) {
+      try { sess.loop.providerCfg = this.providerCfg; } catch { /* луп без providerCfg — не критично */ }
+    }
+  }
+
+  /** Персист in-memory cfg в DATA_DIR/config.json — БЕЗ литерального ключа провайдеров. */
+  _persistConfig() {
+    const out = JSON.parse(JSON.stringify(this.cfg));
+    for (const p of Object.values(out.providers || {})) {
+      if (p && typeof p === 'object') delete p.apiKey;
+    }
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.writeFileSync(path.join(this.dataDir, 'config.json'), JSON.stringify(out, null, 2), 'utf8');
+  }
+
   // ---------- реверс-прокси /hub/* ----------
 
   async proxyHub(req, res, u) {
     const hubUrl = this.cfg.hub && this.cfg.hub.url;
     if (!hubUrl || typeof hubUrl !== 'string') return this.json(res, 502, { error: 'hub unreachable' });
+    // Интеграция (lead): хаб авторизует СВОИМ токеном (sessions.token_hash), токен
+    // демона ему не подходит. Подменяем Authorization на hub.token (cfg или secrets);
+    // нет токена — честный 503, не 401 от хаба.
+    const hubToken = String(
+      (this.cfg.hub && this.cfg.hub.token) || (this.secrets.hub && this.secrets.hub.token) || '',
+    ).trim();
+    if (!hubToken) return this.json(res, 503, { error: 'hub token not configured' });
     const target = String(hubUrl).replace(/\/+$/, '') + u.pathname + u.search;
     const headers = {};
-    if (req.headers.authorization) headers['Authorization'] = req.headers.authorization;
+    headers['Authorization'] = `Bearer ${hubToken}`;
     if (req.headers['content-type']) headers['Content-Type'] = req.headers['content-type'];
     let body;
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -737,9 +1053,30 @@ async function main() {
     process.exit(1);
   }
 
+  // Этап 5: DATA_DIR — все ИЗМЕНЯЕМЫЕ артефакты демона (config.json, secrets.json,
+  // sessions/, audit/, очередь телеметрии, SQLite-каталоги project-index/memory).
+  // Фолбэк — process.cwd() (dev-запуск без --data-dir). Каталог создаём.
+  const dataDir = opts.dataDir ? path.resolve(opts.dataDir) : process.cwd();
+  fs.mkdirSync(dataDir, { recursive: true });
+  opts.dataDir = dataDir;
+
+  // Первый запуск: нет DATA_DIR/config.json — копируем шаблон из HARNESS_ROOT
+  // (код остаётся read-only; изменяемая копия живёт в DATA_DIR). Явный --config
+  // приоритетнее: его не копируем и не перезаписываем.
+  const cfgPath = opts.config ? path.resolve(opts.config) : path.join(dataDir, 'config.json');
+  if (!opts.config && !fs.existsSync(cfgPath)) {
+    const tpl = path.join(HARNESS_ROOT, 'config.template.json');
+    if (fs.existsSync(tpl)) {
+      fs.copyFileSync(tpl, cfgPath);
+      console.error(`[config] первый запуск: скопирован config.template.json → ${cfgPath}`);
+    }
+  }
+
   let cfg;
   try {
-    cfg = bundleRewrite(loadConfig(opts.config), opts.workspace);
+    cfg = bundleRewrite(loadConfig(cfgPath), opts.workspace);
+    // Этап 5: SQLite-каталоги project-index/project-memory — в DATA_DIR (не в HARNESS_ROOT).
+    rewriteMcpDataPaths(cfg, dataDir);
   } catch (e) {
     console.error(`✗ ${e.message}`);
     process.exit(1);

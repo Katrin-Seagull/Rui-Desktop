@@ -630,6 +630,24 @@ function renderMessages(msgs) {
 
 function setStatus(text) { $("#status").textContent = text || ""; }
 
+/* Этап 5: компактный тост (инфо/ошибка) — авто-скрытие через 4 с. Визуальный стиль
+ * повторяет showErrorToast (fixed, низ по центру), но showErrorToast адресован
+ * телеметрии сбоев (кнопка «Перезагрузить» + отчёт) — для информационных сообщений
+ * не переиспользуется, чтобы не ломать его контракт. */
+let uiToastTimer = null;
+function uiToast(text, kind) {
+  let el = document.getElementById("ui-toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "ui-toast";
+    document.body.appendChild(el);
+  }
+  el.textContent = String(text || "");
+  el.className = "ui-toast show" + (kind === "err" ? " ui-toast-err" : kind === "ok" ? " ui-toast-ok" : "");
+  if (uiToastTimer) clearTimeout(uiToastTimer);
+  uiToastTimer = setTimeout(() => { el.classList.remove("show"); }, 4000);
+}
+
 /* ---------- P2 V3: компрессия треда — индикатор «тред сжат: саммари до сообщения N» ---------- */
 /* Статичный баннер над лентой сообщений: не мешает стримингу (лента скроллится независимо).
  * Честное состояние: нет саммари — индикатора нет. Клик по <summary> раскрывает текст саммари. */
@@ -1400,6 +1418,7 @@ $("#ag-stop").addEventListener("click", () => { if (ag.abortCtrl) ag.abortCtrl.a
  * воспроизведения — «⏹ стоп». Одновременно — один голосовой op (флаги ниже). */
 const voice = {
   recording: false,     // идёт запись (mic disabled, показан индикатор + стоп)
+  cancelled: false,     // Этап 5: запись отменена кнопкой «× Отмена» — без STT
   transcribing: false,  // идёт расшифровка STT (mic disabled)
   synthesizing: false,  // идёт синтез TTS (кнопка disabled)
   denied: false,        // микрофон недоступен (отказ/нет поддержки) — кнопка выключена
@@ -1451,22 +1470,23 @@ function micDeny(text) {
   voice.denied = true;
   $("#mic-button").disabled = true;
   setStatus(text);
+  uiToast(text, "err"); // Этап 5: честный тост вместо тихого статуса
 }
 
 async function startRecording() {
   if (voice.recording || voice.transcribing || voice.denied) return; // блокировка повторного нажатия (флаги)
-  if (!micSupported()) { micDeny("Микрофон недоступен в этом браузере — кнопка отключена"); return; }
+  if (!micSupported()) { micDeny("Микрофон недоступен: браузер не поддерживает MediaRecorder"); return; }
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (e) {
-    micDeny("Микрофон недоступен, разреши в настройках браузера");
+    micDeny("Микрофон недоступен: " + ((e && e.message) || "отказ в правах — разреши в настройках браузера"));
     return;
   }
   const mime = pickRecorderMime();
   if (!mime) {
     stream.getTracks().forEach((t) => t.stop());
-    micDeny("Браузер не поддерживает запись аудио (MediaRecorder) — кнопка отключена");
+    micDeny("Микрофон недоступен: браузер не поддерживает запись аудио");
     return;
   }
   voice.stream = stream;
@@ -1484,11 +1504,19 @@ async function startRecording() {
   voice.recording = true;
   voice.startedAt = Date.now();
   $("#mic-button").disabled = true; // повторное нажатие заблокировано (disabled + флаг)
+  $("#mic-button").classList.add("recording"); // Этап 5: красный индикатор записи (CSS #mic-button.recording)
   $("#voice-stop-button").classList.remove("hidden");
+  $("#voice-cancel-button").classList.remove("hidden"); // Этап 5: «× Отмена» — сброс записи без STT
   $("#voice-rec-indicator").classList.remove("hidden");
   $("#voice-rec-timer").textContent = "0:00";
   voice.timerId = setInterval(() => {
-    $("#voice-rec-timer").textContent = fmtTimer(Date.now() - voice.startedAt);
+    const elapsed = Date.now() - voice.startedAt;
+    $("#voice-rec-timer").textContent = fmtTimer(elapsed);
+    // Этап 5: лимит 120 с — авто-стоп (запись уходит на расшифровку, как «Готово»).
+    if (elapsed >= 120000) {
+      setStatus("Лимит 120 с — запись остановлена");
+      stopRecording();
+    }
   }, 250);
   setStatus("Идёт запись… по окончании нажми «⏹ стоп»");
 }
@@ -1497,6 +1525,25 @@ function stopRecording() {
   if (!voice.recording || !voice.recorder) return;
   if (voice.timerId) { clearInterval(voice.timerId); voice.timerId = null; }
   try { voice.recorder.stop(); } catch (e) { /* уже остановлен — onstop отработает очистку */ }
+}
+
+/* Этап 5: «× Отмена» — остановить запись и выбросить её без STT (voice.cancelled). */
+function cancelRecording() {
+  if (!voice.recording || !voice.recorder) return;
+  voice.cancelled = true;
+  if (voice.timerId) { clearInterval(voice.timerId); voice.timerId = null; }
+  try { voice.recorder.stop(); } catch (e) { /* уже остановлен — onstop отработает очистку */ }
+}
+
+/* Этап 5: blob → base64 через ArrayBuffer + btoa чанками по 0x8000 байт:
+ * один вызов btoa на большом бинарном строке переполняет стек. */
+async function blobToBase64Chunked(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
 }
 
 function blobToBase64(blob) {
@@ -1524,11 +1571,19 @@ async function handleRecordingStop() {
   const rec = voice.recorder;
   voice.recorder = null;
   $("#voice-stop-button").classList.add("hidden");
+  $("#voice-cancel-button").classList.add("hidden");
   $("#voice-rec-indicator").classList.add("hidden");
+  $("#mic-button").classList.remove("recording");
   if (voice.stream) { voice.stream.getTracks().forEach((t) => t.stop()); voice.stream = null; }
   const mime = (rec && rec.mimeType) || "audio/webm";
   const blob = new Blob(voice.chunks, { type: mime });
   voice.chunks = [];
+  if (voice.cancelled) { // Этап 5: «× Отмена» — запись выброшена, STT не вызывается
+    voice.cancelled = false;
+    $("#mic-button").disabled = voice.denied;
+    setStatus("Запись отменена");
+    return;
+  }
   if (!blob.size) {
     $("#mic-button").disabled = voice.denied;
     setStatus("Запись пустая — попробуй ещё раз");
@@ -1536,28 +1591,55 @@ async function handleRecordingStop() {
   }
   voice.transcribing = true;
   $("#mic-button").disabled = true;
-  setStatus("Расшифровываю…");
+  $("#mic-button").title = "Распознаю…";
+  $("#voice-stt-label").classList.remove("hidden"); // Этап 5: подпись «Распознаю…»
+  setStatus("Распознаю…");
   // Холодный старт voice-воркера (~1–2 с, первый запрос): честно предупреждаем.
   const coldTimer = setTimeout(() => {
     if (voice.transcribing) setStatus("Загружается модель… первый запрос может занять пару секунд");
   }, 1500);
   try {
-    const b64 = await blobToBase64(blob);
-    const r = await voiceFetch("/voice/stt", { audio_b64: b64 });
-    const bodyText = await r.text();
-    if (r.status === 401) { showAuth("Сессия истекла — войди заново"); return; }
-    if (!r.ok) { setStatus("Расшифровка: " + voiceErrText(r, bodyText)); return; } // запись не теряется: поле ввода не тронуто
-    let data = null;
-    try { data = JSON.parse(bodyText); } catch (e) { data = null; }
-    const sttText = String((data && data.text) || "").trim();
-    if (!sttText) { setStatus("Не расслышал текст — попробуй записать ещё раз"); return; }
+    let sttText = "";
+    if (LOCAL.active) {
+      // Этап 5: local-mode — JSON-транспорт через прокси демона (контракт проверен на сервере):
+      // POST /hub/voice/stt {audio_b64, language:'ru'} → {text, ...}. Content-Type ставит dfetch
+      // (application/json); base64 — чанками по 0x8000 (см. blobToBase64Chunked).
+      const b64 = await blobToBase64Chunked(blob);
+      const data = await dfetch("/hub/voice/stt", {
+        method: "POST",
+        body: JSON.stringify({ audio_b64: b64, language: "ru" }),
+      });
+      sttText = String((data && data.text) || "").trim();
+    } else {
+      // Хаб-режим: прежний путь (P2 G3) — не трогаем.
+      const b64 = await blobToBase64(blob);
+      const r = await voiceFetch("/voice/stt", { audio_b64: b64 });
+      const bodyText = await r.text();
+      if (r.status === 401) { showAuth("Сессия истекла — войди заново"); return; }
+      if (!r.ok) { uiToast("Расшифровка: " + voiceErrText(r, bodyText), "err"); return; }
+      let data = null;
+      try { data = JSON.parse(bodyText); } catch (e) { data = null; }
+      sttText = String((data && data.text) || "").trim();
+    }
+    if (!sttText) { uiToast("Не расслышал текст — попробуй записать ещё раз", "err"); return; }
     insertTranscript(sttText);
   } catch (e) {
-    setStatus("Расшифровка: сервер недоступен (сеть)");
+    // Этап 5: честные ошибки (статусы приложены dfetch'ем): 503 — STT не установлен,
+    // 413 — слишком длинное аудио, 422/502 — detail сервера, прочее — текст ошибки/сети.
+    const st = e && e.status;
+    let detail = "";
+    try { const j = JSON.parse((e && e.bodyText) || ""); if (j && j.detail) detail = String(j.detail); } catch (err) { /* не JSON */ }
+    if (st === 503) uiToast("STT ещё не установлен на сервере", "err");
+    else if (st === 413) uiToast("Аудио больше 25 МБ — сделай запись короче", "err");
+    else if (st === 422 || st === 502) uiToast("Расшифровка: " + (detail || ((e && e.message) || "сервер недоступен")), "err");
+    else if (st === 401) showAuth("Сессия истекла — войди заново");
+    else uiToast("Расшифровка: " + ((e && e.message) || "сервер недоступен (сеть)"), "err");
   } finally {
     clearTimeout(coldTimer);
     voice.transcribing = false;
     $("#mic-button").disabled = voice.denied;
+    $("#mic-button").title = "Голосовой ввод: нажми, чтобы записать; стоп — ✓ Готово";
+    $("#voice-stt-label").classList.add("hidden");
   }
 }
 
@@ -1625,6 +1707,7 @@ async function speakMessage(btn, text) {
 
 $("#mic-button").addEventListener("click", startRecording);
 $("#voice-stop-button").addEventListener("click", stopRecording);
+$("#voice-cancel-button").addEventListener("click", cancelRecording); // Этап 5: «× Отмена»
 
 /* ---------- отправка + стрим ---------- */
 async function readSSE(resp, onEvent) {
@@ -2619,6 +2702,8 @@ const LOCAL = {
   workspace: "",     // текущая папка проекта (из /api/status workspace)
   statusTimer: null, // интервал обновления /api/status
   curAsst: null,     // текущий стримящийся ответ: { el, body, acc }
+  settings: null,    // Этап 5: кеш GET /api/settings {providers, activeProvider, activeModel, hubUrl}
+  noKeyShown: false, // Этап 5: карточка «Модель не настроена» — один раз за сессию до успеха
 };
 
 /* Определение демона: Tauri → invoke('get_daemon_info'); иначе ?daemon=&token=.
@@ -2658,7 +2743,10 @@ async function dfetch(path, opts = {}) {
   if (!r.ok) {
     let t = "";
     try { t = await r.text(); } catch (e) { /* тело недоступно */ }
-    throw new Error(t || "HTTP " + r.status);
+    const err = new Error(t || "HTTP " + r.status);
+    err.status = r.status;   // Этап 5: статус для разбора 401/403/413/422/502/503 (голос, карточка «Модель не настроена»)
+    err.bodyText = t;        // Этап 5: сырое тело ответа (detail из JSON-ошибок демона/сервера)
+    throw err;
   }
   if (r.status === 204) return null;
   const ct = r.headers.get("content-type") || "";
@@ -2683,7 +2771,9 @@ function localHubUrl(u) {
 async function initLocalDaemon() {
   initLocalUi();      // скрыть hub-специфику, показать блок «Проект» и сегмент режима
   wireLocalControls(); // кнопки: папка, переиндексация, Plan/Build
+  wireModelsUi();     // Этап 5: панель «Модели и API», чип модели, кнопка сайдбара
   await refreshDaemonStatus(); // /api/status → workspace, mode, mcp, eyes, index
+  refreshLocalSettings(); // Этап 5: GET /api/settings → кеш + чип модели (тихо при ошибке)
   if (!LOCAL.statusTimer) LOCAL.statusTimer = setInterval(refreshDaemonStatus, 15000);
   daemonNewSession(); // пустая лента + сброс сессии
 }
@@ -2824,6 +2914,285 @@ function setModeUi(mode, persist) {
   }
 }
 
+/* ============================================================================
+ * Этап 5: «Модели и API» — панель настроек, чип модели, карточка «Модель не настроена»
+ * ============================================================================
+ * Контракт демона:
+ *    GET  /api/settings → {providers:[{name,displayName?,baseURL,model,models:[...],keyStatus}],
+ *                          activeProvider, activeModel, hubUrl}
+ *    POST /api/settings {provider?, baseURL?, apiKey?, model?, hubUrl?}
+ *    POST /api/model    {provider, model}
+ * Точка входа: #btn-models (сайдбар) → openModelsPanel(); дубль — секция «Модели и API»
+ * в #settings-panel (открывается и штатным ⚙ #btn-settings). Данные заполняются из
+ * GET /api/settings при открытии панели; кеш — LOCAL.settings (обновляется также
+ * после сохранения и смены модели — питает чип #model-chip в composer). */
+const MODEL_PRESETS = [
+  { key: "rui-local", label: "Rui Сервер (локальный)", baseURL: "http://192.168.159.216:4000", model: "qwen4-35b-a3b", models: ["qwen4-35b-a3b"] },
+  { key: "deepseek", label: "DeepSeek", baseURL: "https://api.deepseek.com", model: "deepseek-chat", models: ["deepseek-chat"] },
+  { key: "gemini", label: "Gemini (OpenAI-compat)", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", models: ["gemini-2.5-flash"] },
+  { key: "openrouter", label: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", models: ["openai/gpt-4o-mini"] },
+  { key: "custom", label: "Свой OpenAI-совместимый", baseURL: "", model: "", models: [] },
+];
+
+function presetByKey(k) { for (const p of MODEL_PRESETS) if (p.key === k) return p; return null; }
+
+/* Активная запись провайдера из кеша GET /api/settings (терпимо: providers — массив). */
+function activeProviderEntry() {
+  const s = LOCAL.settings;
+  if (!s || !Array.isArray(s.providers)) return null;
+  for (const p of s.providers) if (p && p.name === s.activeProvider) return p;
+  return s.providers[0] || null;
+}
+
+/* Обновить кеш настроек + перерисовать чип и панель (вызовы: init, открытие панели,
+ * после сохранения). Ошибка GET — кеш обнуляется, UI деградирует молча (чип скроется). */
+async function refreshLocalSettings() {
+  try {
+    const s = await dfetch("/api/settings");
+    LOCAL.settings = (s && typeof s === "object") ? s : null;
+  } catch (e) { LOCAL.settings = null; }
+  renderModelChip();
+  renderModelsPanel();
+  return LOCAL.settings;
+}
+
+/* Открыть панель: показать #settings-panel, активировать секцию «Модели и API»
+ * (общая механика initSettingsNav — клик по .sp-nav-btn), заполнить поля из кеша. */
+function openModelsPanel() {
+  if (!LOCAL.active) { uiToast("Настройки моделей доступны в локальном режиме (Rui Desktop)", "err"); return; }
+  const p = $("#settings-panel");
+  if (p) p.classList.remove("hidden");
+  const navBtn = document.querySelector('#settings-nav .sp-nav-btn[data-section="models"]');
+  if (navBtn) navBtn.click();
+  loadSamplingPanel(); // панель общая с ⚙ — заполняем и ручки (терпимо к отсутствию DOM)
+  syncTelemetryToggle();
+  const msg = $("#sp-models-msg");
+  if (msg) msg.classList.add("hidden");
+  refreshLocalSettings();
+}
+
+/* Заполнить поля панели из кеша: провайдер (пресет или своё имя), Base URL, модель,
+ * статус ключа, datalist моделей. API Key обратно с демона не приходит — поле пустое. */
+function renderModelsPanel() {
+  const sel = $("#sp-provider");
+  if (!sel) return;
+  const s = LOCAL.settings;
+  const ap = activeProviderEntry();
+  const activeName = s ? String(s.activeProvider || (ap && ap.name) || "") : "";
+  sel.innerHTML = "";
+  const known = new Set();
+  for (const pr of MODEL_PRESETS) {
+    const o = document.createElement("option");
+    o.value = pr.key; o.textContent = pr.label;
+    sel.appendChild(o); known.add(pr.key);
+  }
+  if (activeName && !known.has(activeName)) { // провайдер демона вне пресетов — своя опция
+    const o = document.createElement("option");
+    o.value = activeName; o.textContent = (ap && ap.displayName) || activeName;
+    sel.appendChild(o);
+  }
+  // Выбранный пресет: точное совпадение имени, затем displayName/подстрока, иначе «Свой».
+  let chosen = "custom";
+  if (presetByKey(activeName)) chosen = activeName;
+  else if (ap && ap.displayName) {
+    for (const pr of MODEL_PRESETS) {
+      if (pr.key === "custom") continue;
+      if (pr.label === ap.displayName || (activeName && (activeName.indexOf(pr.key) >= 0 || pr.key.indexOf(activeName) >= 0))) { chosen = pr.key; break; }
+    }
+  }
+  sel.value = chosen;
+  const pr = presetByKey(chosen);
+  const src = ap || pr || {};
+  $("#sp-base-url").value = src.baseURL || (pr ? pr.baseURL : "");
+  $("#sp-model").value = src.model || (pr ? pr.model : "");
+  $("#sp-api-key").value = ""; // ключ не возвращается — пусто = оставить сохранённый на демоне
+  // Hub-поля (интеграция lead): URL из settings, токен обратно не приходит — статус по hubTokenSet.
+  const hubUrlEl = $("#sp-hub-url");
+  if (hubUrlEl) hubUrlEl.value = (s && typeof s.hubUrl === "string") ? s.hubUrl : "";
+  const hubTokEl = $("#sp-hub-token");
+  if (hubTokEl) hubTokEl.value = "";
+  renderHubStatus(s && s.hubTokenSet);
+  renderKeyStatus(src.keyStatus);
+  renderModelDatalist(src);
+}
+
+/* Статус hub-токена из hubTokenSet (bool): «Токен сохранён» / «Токен не задан». */
+function renderHubStatus(set) {
+  const el = $("#sp-hub-status");
+  if (!el) return;
+  el.textContent = set ? "Токен сохранён" : "Токен не задан";
+  el.classList.toggle("sp-key-ok", !!set);
+  el.classList.toggle("sp-key-missing", !set);
+}
+
+/* Статус ключа из keyStatus: «Ключ сохранён» / «Ключ не задан» (терпимо к значениям поля). */
+function renderKeyStatus(keyStatus) {
+  const el = $("#sp-key-status");
+  if (!el) return;
+  const ks = String(keyStatus == null ? "" : keyStatus).toLowerCase();
+  const saved = !!ks && ks !== "missing" && ks !== "none" && ks !== "unset" && ks !== "no" && ks !== "empty";
+  el.textContent = saved ? "Ключ сохранён" : "Ключ не задан";
+  el.classList.toggle("sp-key-ok", saved);
+  el.classList.toggle("sp-key-missing", !saved);
+}
+
+/* Datalist модели: models активного провайдера (или его model как фолбэк). */
+function renderModelDatalist(src) {
+  const dl = $("#sp-model-list");
+  if (!dl) return;
+  dl.innerHTML = "";
+  const models = (src && Array.isArray(src.models) && src.models.length) ? src.models
+    : (src && src.model ? [src.model] : []);
+  for (const m of models) {
+    const o = document.createElement("option");
+    o.value = String(m);
+    dl.appendChild(o);
+  }
+}
+
+/* «Проверить и сохранить»: POST /api/settings → GET /api/settings → inline-статус.
+ * apiKey уходит только непустым (пустое поле = оставить сохранённый ключ). */
+async function saveModelsSettings() {
+  if (!LOCAL.active) return;
+  const msg = $("#sp-models-msg");
+  const btn = $("#sp-models-save");
+  const body = {
+    provider: $("#sp-provider").value || undefined,
+    baseURL: ($("#sp-base-url").value || "").trim(),
+    model: ($("#sp-model").value || "").trim(),
+  };
+  const key = $("#sp-api-key").value;
+  if (key) body.apiKey = key;
+  // Hub (интеграция lead): URL всегда (пустая строка = очистить), токен только непустым.
+  const hubUrlEl = $("#sp-hub-url");
+  if (hubUrlEl) body.hubUrl = hubUrlEl.value.trim();
+  const hubTok = ($("#sp-hub-token").value || "").trim();
+  if (hubTok) body.hubToken = hubTok;
+  btn.disabled = true;
+  msg.classList.add("hidden");
+  try {
+    await dfetch("/api/settings", { method: "POST", body: JSON.stringify(body) });
+    const s = await refreshLocalSettings(); // GET /api/settings → кеш + чип + панель
+    LOCAL.noKeyShown = false; // успех — карточка «Модель не настроена» может появиться снова
+    const am = (s && s.activeModel) || body.model || "?";
+    msg.textContent = "Сохранено, активная модель: " + am;
+    msg.className = "sp-hint sp-models-ok";
+    msg.classList.remove("hidden");
+    uiToast("Сохранено, активная модель: " + am, "ok");
+  } catch (e) {
+    msg.textContent = "Ошибка: " + ((e && e.message) || "сервер недоступен");
+    msg.className = "sp-hint sp-models-err";
+    msg.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------- чип модели в composer (#model-chip) ---------- */
+/* Список — модели активного провайдера из кеша GET /api/settings (фолбэки: model
+ * провайдера, activeModel). Нет кеша/списка — чип скрыт. */
+function renderModelChip() {
+  const sel = $("#model-chip");
+  if (!sel) return;
+  const s = LOCAL.settings;
+  if (!s) { sel.classList.add("hidden"); return; }
+  const ap = activeProviderEntry();
+  const models = (ap && Array.isArray(ap.models) && ap.models.length) ? ap.models
+    : (ap && ap.model ? [ap.model] : (s.activeModel ? [s.activeModel] : []));
+  const prev = sel.value || String(s.activeModel || "");
+  sel.innerHTML = "";
+  for (const m of models) {
+    const o = document.createElement("option");
+    o.value = String(m); o.textContent = String(m);
+    sel.appendChild(o);
+  }
+  const strs = models.map(String);
+  if (s.activeModel && strs.indexOf(String(s.activeModel)) >= 0) sel.value = String(s.activeModel);
+  else if (prev && strs.indexOf(prev) >= 0) sel.value = prev;
+  sel.classList.toggle("hidden", !models.length);
+  sel.title = "Модель: " + (s.activeModel || "?") + " — быстрый переключатель (модели активного провайдера)";
+}
+
+/* Смена модели: POST /api/model {provider, model}; чат НЕ сбрасывается; ошибка — тост. */
+async function switchModel(model) {
+  const s = LOCAL.settings;
+  const ap = activeProviderEntry();
+  const provider = s ? (s.activeProvider || (ap && ap.name) || "") : "";
+  if (!provider || !model) return;
+  try {
+    await dfetch("/api/model", { method: "POST", body: JSON.stringify({ provider, model }) });
+    if (s) s.activeModel = model;
+    const sel = $("#model-chip");
+    if (sel) sel.title = "Модель: " + model + " — быстрый переключатель (модели активного провайдера)";
+    uiToast("Модель: " + model, "ok");
+  } catch (e) {
+    uiToast("Смена модели: " + ((e && e.message) || "ошибка"), "err");
+  }
+}
+
+/* ---------- карточка «Модель не настроена» (первый запуск без ключа) ---------- */
+/* Триггер: SSE kind=error или ошибка dfetch (401/403) с сообщением про ключ/
+ * авторизацию/401. Один раз за сессию до успеха (LOCAL.noKeyShown; сброс — kind=done
+ * и успешное сохранение настроек). Кнопка «Настроить модель» → openModelsPanel(). */
+const NOKEY_RE = /(ключ|авторизац|401|403|api[\s_-]?key|unauthorized|not\s+configured|не\s+настроен|no\s+key)/i;
+
+function maybeShowNoKeyCard(detail, box) {
+  if (LOCAL.noKeyShown) return;
+  const text = String(detail || "");
+  if (!NOKEY_RE.test(text)) return;
+  LOCAL.noKeyShown = true;
+  if (!box) box = $("#messages");
+  if (box && box.querySelector(".empty")) box.innerHTML = "";
+  const card = document.createElement("div");
+  card.className = "nokey-card";
+  const title = document.createElement("div");
+  title.className = "nokey-title";
+  title.textContent = "Модель не настроена";
+  const txt = document.createElement("div");
+  txt.className = "nokey-text";
+  txt.textContent = text || "Демон не смог достучаться до модели — проверь провайдера и API-ключ.";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "nokey-btn";
+  btn.textContent = "Настроить модель";
+  btn.addEventListener("click", () => openModelsPanel());
+  card.appendChild(title);
+  card.appendChild(txt);
+  card.appendChild(btn);
+  box.appendChild(card);
+  box.scrollTop = box.scrollHeight;
+}
+
+/* Проводка элементов этапа 5 (вызывается из initLocalDaemon). */
+function wireModelsUi() {
+  const bm = $("#btn-models");
+  if (bm) bm.addEventListener("click", openModelsPanel);
+  const sel = $("#sp-provider");
+  if (sel) sel.addEventListener("change", () => {
+    const pr = presetByKey(sel.value);
+    if (!pr) return;
+    if (pr.key !== "custom") { // пресет заполняет поля своими дефолтами
+      $("#sp-base-url").value = pr.baseURL;
+      $("#sp-model").value = pr.model;
+      renderModelDatalist(pr);
+    } else {
+      renderModelDatalist({ models: [] }); // «Свой» — поля остаются как есть, datalist чист
+    }
+  });
+  const kt = $("#sp-key-toggle");
+  if (kt) kt.addEventListener("click", () => {
+    const inp = $("#sp-api-key");
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    kt.textContent = show ? "🙈" : "👁";
+    kt.title = show ? "Скрыть ключ" : "Показать ключ";
+  });
+  const sv = $("#sp-models-save");
+  if (sv) sv.addEventListener("click", saveModelsSettings);
+  const chip = $("#model-chip");
+  if (chip) chip.addEventListener("change", () => switchModel(chip.value));
+}
+
 /* ---------- local-mode: чат (отправка + SSE-рендер) ---------- */
 function daemonNewSession() {
   closeDaemonStream();
@@ -2955,6 +3324,7 @@ async function daemonSend(text) {
     errEl.textContent = "Ошибка отправки: " + e.message;
     box.appendChild(errEl);
     setStatus("");
+    maybeShowNoKeyCard(e.message, box); // Этап 5: 401/403/ключ → карточка «Модель не настроена»
     throw e;
   }
 
@@ -3039,6 +3409,7 @@ function openDaemonStream(box) {
       // бюджет шагов/токенов — честная строка статуса (толерантно к полям события)
       setStatus("бюджет: " + (e.text || (e.percent != null ? e.percent + "% (prompt " + (e.promptTokens != null ? e.promptTokens : "?") + " токенов)" : (e.detail || JSON.stringify(e)))));
     } else if (kind === "done") {
+      LOCAL.noKeyShown = false; // Этап 5: успех — карточка «Модель не настроена» обнуляется
       finishStream();
       if (cur.acc) renderMarkdown(cur.body, cur.acc); // финальная перерисовка: markdown + код
       else if (reasoningText) {
@@ -3074,6 +3445,7 @@ function openDaemonStream(box) {
         box.appendChild(errEl);
       }
       setStatus("");
+      maybeShowNoKeyCard(detail, box); // Этап 5: ошибка про ключ/авторизацию → карточка (1 раз за сессию)
     }
   };
 

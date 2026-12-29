@@ -250,8 +250,28 @@ async function safeText(res) {
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 /**
+ * Hot-reload (Этап 5): применить новый cfg/ключ к СУЩЕСТВУЮЩЕМУ экземпляру Provider.
+ * Лупы держат ссылку на тот же объект — мутируем поля на месте, перезапуск не нужен.
+ * Вызывает демон из POST /api/settings и POST /api/model. Ключ НЕ логируется.
+ * @param {Provider} provider — существующий экземпляр
+ * @param {object} cfg — обновлённая запись провайдера из config.json
+ * @param {string} apiKey — уже разрешённый ключ (см. resolveApiKey / secrets.json)
+ */
+export function applyProviderUpdate(provider, cfg, apiKey) {
+  provider.name = cfg.displayName || cfg.model || 'provider';
+  provider.baseURL = String(cfg.baseURL || '').replace(/\/+$/, '');
+  provider.apiKey = apiKey || '';
+  provider.model = cfg.model;
+  provider.defaultStream = cfg.stream !== false;
+  provider.timeoutMs = cfg.timeoutMs || 300000;
+}
+
+/**
  * Разрешение API-ключа: env → файл-референс (тот же источник, что и у DSH:
  * ~/.dsh/.credentials.yaml, секция refs). Ключ никогда не логируется.
+ * Этап 5: плюс литеральный cfg.apiKey (последний приоритет: env → файл → literal).
+ * Литеральный ключ в config.json не кладётся (демон пишет его в secrets.json —
+ * см. daemon.js), но ручная запись поддерживается и здесь.
  * Мини-парсер: только refs-секция плоского YAML (без зависимостей).
  */
 export function resolveApiKey(cfg, { env = process.env, fsRead } = {}) {
@@ -264,5 +284,7 @@ export function resolveApiKey(cfg, { env = process.env, fsRead } = {}) {
       if (m) return m[1].trim().replace(/^["']|["']$/g, '');
     } catch { /* файла нет — без ключа */ }
   }
+  // Этап 5: литеральный apiKey (приоритет ниже env и файла-референса).
+  if (cfg.apiKey && typeof cfg.apiKey === 'string' && cfg.apiKey.trim()) return cfg.apiKey;
   return '';
 }

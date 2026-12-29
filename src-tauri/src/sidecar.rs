@@ -746,6 +746,12 @@ pub struct DaemonManager {
     /// BUNDLE (Этап 4): resource-каталог установленного приложения (в dev — None).
     /// Внутри лежат встроенные harness/ и node.exe; см. start_inner.
     resource_dir: Option<PathBuf>,
+    /// Этап 5: каталог данных приложения (Tauri app_data_dir). Передаётся демону
+    /// как --data-dir: все ИЗМЕНЯЕМЫЕ артефакты (config.json, secrets.json,
+    /// sessions/, audit/, очереди телеметрии, SQLite-каталоги project-index/
+    /// project-memory) живут здесь; код харнесса (src/, scripts/) — read-only.
+    /// Каталог создаётся в new() (уже существует к моменту start_inner).
+    data_dir: PathBuf,
     log_file: PathBuf,
     token: String,
     info: Mutex<Option<DaemonInfo>>,
@@ -764,10 +770,13 @@ impl DaemonManager {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        // log_file вычисляем ДО литерала: поле data_dir перемещает PathBuf в структуру.
+        let log_file = data_dir.join("daemon.log");
         Arc::new(Self {
             node_bin: resolve_node_bin(file_cfg.node_bin.as_deref()),
             resource_dir,
-            log_file: data_dir.join("daemon.log"),
+            data_dir,
+            log_file,
             token: generate_token(),
             info: Mutex::new(None),
             child: Mutex::new(None),
@@ -872,6 +881,11 @@ impl DaemonManager {
         c.arg(&self.token);
         c.arg("--workspace");
         c.arg(&ws);
+        // Этап 5: data-dir приложения — все изменяемые артефакты демона сюда.
+        // В dev-сборке resource_dir=None — демон сам решит фолбэк конфига,
+        // но артефакты по-прежнему пишутся в data_dir (не в read-only код).
+        c.arg("--data-dir");
+        c.arg(&self.data_dir);
         c.current_dir(&ws);
         c.stdin(Stdio::null());
         c.stdout(Stdio::piped());

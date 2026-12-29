@@ -16,6 +16,9 @@ const EYES_DIR = path.resolve(__dirname, '..', 'scripts', 'eyes');
 const MAX_LIST_ENTRIES = 500;
 const MAX_SEARCH_FILES = 200;
 const MAX_SEARCH_MATCHES = 60;
+// Этап 5: convert_doc — таймаут запроса к серверу конвертации хаба и потолок размера.
+const CONVERT_DOC_TIMEOUT_MS = 45000;
+const CONVERT_DOC_MAX_MB = 25;
 
 function statLine(p, st) {
   const kind = st.isDirectory() ? 'dir ' : st.isFile() ? 'file' : '?';
@@ -262,6 +265,90 @@ export function buildTools(ctx) {
           return `Скриншот: ${args.path}\nРаспознанный текст:\n${out || '(пусто — текст не найден)'}`;
         }
         return `ОШИБКА OCR (код ${res.code ?? '?'}): ${out || res.stderr || res.error || 'нет вывода'}`;
+      },
+    },
+    // ---------- Этап 5: конвертация документов через хаб (read-only) ----------
+    {
+      name: 'convert_doc',
+      description: 'Конвертировать документ (.pdf/.docx/.xlsx/.pptx) в Markdown через сервер хаба (ai-hub). Read-only: локальные файлы НЕ мутируются. Возвращает Markdown-текст документа.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Абсолютный путь к файлу (.pdf/.docx/.xlsx/.pptx)' },
+          maxMb: { type: 'number', description: 'Потолок размера в МБ (по умолчанию 25; может только понижать потолок)' },
+        },
+        required: ['path'],
+      },
+      async execute(args = {}) {
+        const p = typeof args.path === 'string' ? args.path.trim() : '';
+        if (!p) return 'ОШИБКА: укажи path — абсолютный путь к файлу (.pdf/.docx/.xlsx/.pptx).';
+        if (!path.isAbsolute(p)) return `ОШИБКА: path должен быть абсолютным путём (получено: ${p}).`;
+        const ext = path.extname(p).toLowerCase();
+        const allowedExts = ['.pdf', '.docx', '.xlsx', '.pptx'];
+        if (!allowedExts.includes(ext)) {
+          return `расширение не поддерживается: ${ext || '(нет расширения)'} — разрешены .pdf, .docx, .xlsx, .pptx`;
+        }
+        let st;
+        try { st = fs.statSync(p); } catch { return `файл не найден: ${p}`; }
+        if (!st.isFile()) return `это не файл: ${p}`;
+        // Потолок CONVERT_DOC_MAX_MB (25); maxMb может только ПОНИЗИТЬ потолок (не поднимать).
+        const requestedMb = Number(args.maxMb);
+        const capMb = Number.isFinite(requestedMb) && requestedMb > 0 ? Math.min(CONVERT_DOC_MAX_MB, requestedMb) : CONVERT_DOC_MAX_MB;
+        const capBytes = Math.floor(capMb * 1024 * 1024);
+        if (st.size > capBytes) {
+          return `файл слишком большой: ${(st.size / 1048576).toFixed(1)} МБ > лимит ${capMb} МБ (${p})`;
+        }
+        // Хаб: url из cfg.hub (живая ссылка — мутируется POST /api/settings),
+        // токен из cfg.hub.token ЛИБО secrets.json (hub.token). Ключ не логируем.
+        const hubCfg = ctx.hubCfg && typeof ctx.hubCfg === 'object' ? ctx.hubCfg : {};
+        const hubUrl = String(hubCfg.url || '').trim().replace(/\/+$/, '');
+        if (!hubUrl) return 'сервер конвертации недоступен: hub.url не настроен (укажи его в настройках)';
+        const secrets = ctx.secrets && typeof ctx.secrets === 'object' ? ctx.secrets : {};
+        const hubToken = String(hubCfg.token || (secrets.hub && secrets.hub.token) || '').trim();
+        const headers = {};
+        if (hubToken) headers.Authorization = `Bearer ${hubToken}`;
+        // multipart/form-data, поле file — FormData/Blob (встроенные в Node ≥18),
+        // boundary fetch подставляет сам. Тело читаем в память (потолок 25 МБ).
+        const fd = new FormData();
+        fd.append('file', new Blob([fs.readFileSync(p)]), path.basename(p));
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), CONVERT_DOC_TIMEOUT_MS);
+        let r;
+        try {
+          r = await fetch(`${hubUrl}/hub/tools/convert-doc`, {
+            method: 'POST',
+            headers,
+            body: fd,
+            signal: ctrl.signal,
+          });
+        } catch (e) {
+          if (e && (e.name === 'AbortError' || e.code === 'ABORT_ERR')) {
+            return `сервер конвертации недоступен: таймаут ${CONVERT_DOC_TIMEOUT_MS / 1000} с (${p})`;
+          }
+          const cause = e && e.cause && (e.cause.code || e.cause.message);
+          return `сервер конвертации недоступен: ${(e && e.message) || e}${cause ? ` (${cause})` : ''}`;
+        } finally {
+          clearTimeout(timer);
+        }
+        if (!r.ok) {
+          let detail = '';
+          try { detail = (await r.text()).slice(0, 200); } catch { /* тело не читаем — не страшно */ }
+          return `сервер конвертации недоступен: HTTP ${r.status}${detail ? ` — ${detail}` : ''}`;
+        }
+        let json;
+        try { json = await r.json(); } catch {
+          return 'сервер конвертации недоступен: невалидный JSON в ответе';
+        }
+        if (!json || json.ok !== true) {
+          const why = json && (json.error || json.message) ? String(json.error || json.message) : 'без описания';
+          return `сервер конвертации вернул ошибку: ${why.slice(0, 300)}`;
+        }
+        const md = typeof json.markdown === 'string' ? json.markdown : '';
+        if (!md) return 'сервер конвертации вернул пустой markdown';
+        // Обрезка по toolResultCapChars — та же pruneToolResult, что и в лупе (loop.js).
+        const cap = Number(ctx.toolResultCapChars);
+        if (Number.isFinite(cap) && cap > 0) return pruneToolResult(md, cap);
+        return md;
       },
     },
   ];
