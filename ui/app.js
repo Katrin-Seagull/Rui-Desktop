@@ -2716,7 +2716,15 @@ async function detectDaemon() {
       if (info && info.error) return { fatal: String(info.error) };
       if (info && info.ready === false) return { fatal: "демон не поднимался (см. daemon.log)" };
     }
-  } catch (e) { /* нет Tauri / команды нет — фолбэк на параметры */ }
+  } catch (e) {
+    // aclfix: не глотаем ошибку IPC молча — сохраняем точный текст; если отказ
+    // явно фатальный (ACL-запрет / команда не найдена), прерываем polling сразу
+    // с реальной причиной вместо 20 секунд тишины.
+    LOCAL.lastInvokeError = String((e && e.message) || e);
+    if (/not allowed by ACL|not found/i.test(LOCAL.lastInvokeError)) {
+      return { fatal: "invoke('get_daemon_info') отклонён Tauri IPC: " + LOCAL.lastInvokeError };
+    }
+  }
   try {
     const q = new URLSearchParams(location.search);
     const d = q.get("daemon");
@@ -2752,7 +2760,11 @@ async function connectLocalDaemon() {
     }
     if (r && r.fatal) { showDaemonFatal(r.fatal); return false; }
     if (Date.now() - t0 > DEADLINE_MS) {
-      showDaemonFatal("локальный демон не ответил за 20 секунд — проверь daemon.log в папке данных приложения");
+      showDaemonFatal(
+        "локальный демон не ответил за 20 секунд" +
+          (LOCAL.lastInvokeError ? " — последняя ошибка invoke: " + LOCAL.lastInvokeError : "") +
+          " — проверь daemon.log в папке данных приложения"
+      );
       return false;
     }
     // Ждём 500 мс, но по событию daemon://ready просыпаемся раньше.

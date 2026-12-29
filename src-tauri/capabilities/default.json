@@ -13,6 +13,8 @@
   },
   "permissions": [
     "core:default",
-    "updater:default"
+    "updater:default",
+    "allow-get-daemon-info",
+    "allow-pick-folder"
   ]
 }
