@@ -1,6 +1,8 @@
 src-tauri/target/
 *.log
 .env
-
-# P3.5: backups before edits (same convention as rui-harness)
+# BUNDLE (Этап 4): бэкапы-реестр и скачанный CI портативный node не коммитим
 *.bak-*
+src-tauri/resources/harness/node.exe
+# Генерируемые Tauri схемы/артефакты сборки — пересобираются на CI
+src-tauri/gen/

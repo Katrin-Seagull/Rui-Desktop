@@ -1,0 +1,118 @@
+{
+  "_readme": "Шаблон конфига rui-harness. Скопируйте в config.json и ОБЯЗАТЕЛЬНО поменяйте safety.workspaceRoot. Ключи API — только через env LOCAL_API_KEY или refs-файл ~/.dsh/.credentials.yaml, Никогда не кладите литеральные ключи в этот файл. Секция hub {url, token} опциональна: хаб ai-hub отдаёт конфиг харнесса (подтягивается при старте, fail-open, локальный config.json — fallback) и принимает журнал сессий; пустой url = интеграция выключена (подробнее в README, раздел «Хаб»).",
+  "activeProvider": "gateway",
+  "providers": {
+    "gateway": {
+      "displayName": "Гейтвей Rui (qwen4-35b-a3b)",
+      "baseURL": "http://192.168.159.216:4000",
+      "apiKeyEnv": "LOCAL_API_KEY",
+      "apiKeyFile": "~/.dsh/.credentials.yaml",
+      "apiKeyRef": "LOCAL_API_KEY",
+      "model": "qwen4-35b-a3b",
+      "contextWindow": 294912,
+      "maxTokens": 65536,
+      "stream": true,
+      "note": "contextWindow/maxTokens сверяйте с вашим бэкендом. Порог компакции = floor(min(cw*0.8, cw - maxTokens - compactionMargin)); hardLimit = cw - compactionMargin. Неверные значения сорвут компакцию или обрежут окно. systemSources-капы — ключ maxChars (не capChars); выключение источника — enabled: false."
+    },
+    "rui-local": {
+      "displayName": "Локальный контур Rui (llama-server, заготовка — фаза 3)",
+      "baseURL": "http://127.0.0.1:8081",
+      "apiKeyEnv": "RUI_LOCAL_API_KEY",
+      "model": "local",
+      "contextWindow": 8192,
+      "maxTokens": 1024,
+      "stream": true
+    }
+  },
+  "budget": {
+    "toolResultCapChars": 6000,
+    "keepRecentMessages": 12,
+    "compactionMargin": 65536,
+    "safetyFactor": 0.8,
+    "estimatorSafetyFactor": 1.12,
+    "maxStepsPerTurn": 24,
+    "maxAssistantCharsForLoopCheck": 3000,
+    "loopTrigramRepeatLimit": 6
+  },
+  "_pricing_readme": "P3.4 (экономия): цены за 1000 токенов для метчика. НЕ обязательны — при null/отсутствии метчик честно пишет «цена не задана в конфиге» и не выдумывает рубли. Заполните реальными числами, чтобы видеть стоимость сессии в runtime-блоке [meter]: pricePer1kPrompt/pricePer1kCompletion — число (₽ за 1k токенов prompt/completion), currency — символ валюты (дефолт ₽). Цены с P2-хаба не тянутся — только локальные значения из этого файла. Пример: {\"pricePer1kPrompt\": 0.5, \"pricePer1kCompletion\": 1.5, \"currency\": \"₽\"}.",
+  "pricing": {
+    "pricePer1kPrompt": null,
+    "pricePer1kCompletion": null,
+    "currency": "₽"
+  },
+  "_meter_readme": "P3.4 (экономия): runtime-метчик контекста/цены/времени. Добавляет в промпт каждого запроса компактный system-блок [meter] (размер контекста, оценка токенов промпта, токены сессии, цена — если задана в pricing, время мм:сс). Включён по умолчанию; meter.enabled=false полностью отключает блок.",
+  "meter": {
+    "enabled": true
+  },
+  "safety": {
+    "workspaceRoot": "C:\\REPLACE\\with\\your\\workspace",
+    "commandTimeoutMs": 60000,
+    "commandOutputCapChars": 8000,
+    "reviewingGate": true
+  },
+  "audit": {
+    "dir": "harness/audit",
+    "enabled": true
+  },
+  "systemSources": [
+    {
+      "label": "AGENTS.md (user-global)",
+      "path": "~/.dsh/AGENTS.md",
+      "maxChars": 30000,
+      "enabled": true
+    },
+    {
+      "label": "STATE.md (рабочая папка)",
+      "path": "handoff/STATE.md",
+      "maxChars": 12000,
+      "enabled": true
+    }
+  ],
+  "session": {
+    "dir": "harness/sessions",
+    "compressArchives": false
+  },
+  "_mcp_readme": "P3.1: MCP-серверы инструментов (_stdio). Каждая запись — {name, command, args, env?, timeoutMs?, enabled?, mutatingTools?, allowedDomains?}. Серверы со enabled=false не спавнятся. Тулзы появляются в лупе как mcp__<name>__<tool> (описание и схема — из tools/list сервера). Секреты — только в env, в журнал не попадают (маскировка password/token/key/secret). Лимит одновременных серверов — mcp.maxConcurrentServers (дефолт 4). Пин протокола MCP: 2025-06-18 (src/mcp.js). P3.4 safety-gate (Freefall): mcpServers[].mutatingTools[] — явный список имён мутаций сервера (сырые имена из tools/list); вызов тулза из списка требует подтверждения Reviewing Gate (в one-shot без --yes — честный отказ, не тихое выполнение). Без списка работает эвристика по имени (write/delete/remove/send/pay/exec/install) с честной пометкой source=heuristic в журнале (audit type=safety_gate); явный список приоритетнее эвристики. P3.4 allowlist браузера (Cage, fail-closed): mcpServers[].allowedDomains[] — доменный allowlist для URL-аргументов тулзов; клиент проверяет hostname ДО tools/call и отказывает (McpError url_denied) на чужой домен; для agent-browser дополнительно пробрасывается нативная containment AGENT_BROWSER_ALLOWED_DOMAINS (comma-separated), если env не задан явно.",
+  "mcp": {
+    "maxConcurrentServers": 4
+  },
+  "_mcp_bundle_readme": "BUNDLE (Этап 4): в собранном .exe config.json отсутствует — демон читает этот шаблон и переписывает плейсхолдеры: <HARNESS> → каталог harness внутри resources, command node.exe → встроенный portable node.exe рядом с src/daemon.js, env HARNESS_PYTHON вырезается (Python в .exe нет). Тяжёлый парсинг документов (convert-doc) и голос (voice) в бандл НЕ входят — идут через сервер (hub-прокси демона). read-page — лёгкий Node-fallback (read_page_lite.mjs, чистый fetch).",
+  "mcpServers": [
+    {
+      "name": "project-index",
+      "command": "node.exe",
+      "args": ["<HARNESS>/scripts/tools/project_index.mjs"],
+      "env": { "HARNESS_TOOLS_CONFIG": "<HARNESS>/scripts/tools/tools.config.json" },
+      "timeoutMs": 120000,
+      "enabled": true
+    },
+    {
+      "name": "project-memory",
+      "command": "node.exe",
+      "args": ["<HARNESS>/scripts/tools/project_memory.mjs"],
+      "env": { "HARNESS_TOOLS_CONFIG": "<HARNESS>/scripts/tools/tools.config.json" },
+      "timeoutMs": 30000,
+      "enabled": true
+    },
+    {
+      "name": "read-page",
+      "command": "node.exe",
+      "args": ["<HARNESS>/scripts/tools/read_page_lite.mjs"],
+      "env": { "HARNESS_TOOLS_CONFIG": "<HARNESS>/scripts/tools/tools.config.json" },
+      "timeoutMs": 60000,
+      "enabled": true
+    }
+  ],
+  "_hub_readme": "A3(b): секции provider/sampling с хаба реально потребляются — provider.baseUrl/model перекрывают активного провайдера в рантайме, sampling.temperature/top_p/max_tokens уходят в аргументы вызовов модели (валидация зеркалит хаб; битое поле — warn + дефолты движка 0.7/0.9/4096). Нет секций — локальный конфиг как есть.",
+  "hub": {
+    "url": "",
+    "token": "",
+    "_tunnel_readme": "H1: если url смотрит в localhost (ПК → сервер через SSH: uvicorn на сервере только 127.0.0.1, TLS-сертификат nginx — на домен), харнесс сам поднимет SSH-туннель: tunnel.sshHost — хост ssh-алиас (по умолчанию veiro), localPort — локальный порт туннеля (= порт в url), remoteHost/remotePort — куда проксировать на сервере (обычно 127.0.0.1:8092). Туннель fail-open: не поднялся — warn и работа с локальным конфигом.",
+    "tunnel": {
+      "sshHost": "veiro",
+      "localPort": 18443,
+      "remoteHost": "127.0.0.1",
+      "remotePort": 8092
+    }
+  }
+}

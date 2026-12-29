@@ -1,0 +1,85 @@
+{
+  "_readme": "P3.2: конфиг тулз-серверов read_page/convert_doc (scripts/tools/). P3.3: сюда же — секции projectIndex/projectMemory (индекс и память проекта). Python-интерпретатор задаётся env HARNESS_PYTHON в записи mcpServers[] харнесса (приоритет) или python.command здесь. Allowlist доменов и корни путей — ТОЛЬКО из этого файла: аргументы тулзов приходят от модели и не могут расширять доверенные списки (fail-closed). Пустой allowedDomains = разрешены все публичные домены (кроме приватных IP); пустой allowedRoots = абсолютные пути для convert_doc запрещены; пустой projectIndex.allowedRoots = индексирование запрещено.",
+  "python": {
+    "command": ""
+  },
+  "readPage": {
+    "allowedDomains": [],
+    "denyPrivateNetworks": true,
+    "timeoutMs": 20000,
+    "maxBytes": 5242880,
+    "maxChars": 20000,
+    "maxRedirects": 5,
+    "pythonTimeoutMs": 30000,
+    "browser": {
+      "_readme": "Резервный источник текста, если trafilatura дала пусто: agent-browser (open → snapshot → close). command — абсолютный путь к исполняемому файлу (spawn без shell). args — глобальные флаги (напр. --executable-path для Edge вместо Chrome).",
+      "enabled": false,
+      "command": "",
+      "args": [],
+      "timeoutMs": 30000
+    }
+  },
+  "convertDoc": {
+    "allowedRoots": [],
+    "allowedExts": [".docx", ".xlsx", ".pptx", ".pdf"],
+    "denySystemPaths": true,
+    "maxBytes": 52428800,
+    "timeoutMs": 60000,
+    "maxChars": 20000
+  },
+  "projectIndex": {
+    "_readme": "P3.3: структурный+лексический индекс проекта (project_index.mjs). indexDir — каталог файлов индексов (ПУСТО = <harness>/data/p33-index); индекс хранится ВНЕ индексируемого проекта — repos\\Rui индексируется read-only. allowedRoots — fail-closed allowlist корней (аргументы модели не могут его расширить; «~» = домашний каталог). allowedExts — индексируемые расширения (exts из аргумента — только подмножество). denyNames — имена, которые НИКОГДА не индексируются (секреты/бэкапы/базы). minScore — порог BM25 уверенности: ниже — честный ответ «не нашёл в индексе» (Corrective RAG v1: повтор с переформулировкой делает агент).",
+    "indexDir": "",
+    "_readme_bundle": "BUNDLE: allowedRoots — домашний каталог пользователя (~); на чистом ПК абсолютных путей разработки нет. denyNames/ignoreDirs не тронуты (секреты/бэкапы/базы не индексируются).",
+    "allowedRoots": [
+      "~"
+    ],
+    "allowedExts": [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".md", ".json", ".txt", ".html", ".ini", ".toml", ".yaml", ".yml", ".ps1"],
+    "denyNames": ["config.json", "oauth_config.json", "keystore*", "*.jks", "*.key", "*.pem", "*.p12", "server_dump*", "*.sqlite*", "secrets*", "*token*", "*credential*", ".env*", "id_rsa*", "*.bak*"],
+    "ignoreDirs": ["node_modules", ".git", "dist", "build", "__pycache__", ".venv", "venv", "target", ".next", ".cache", ".harness-index", "backups", "_backups"],
+    "maxBytesPerFile": 1048576,
+    "maxFiles": 20000,
+    "maxChunkChars": 4000,
+    "maxDepth": 30,
+    "minScore": 1.0,
+    "defaultTopK": 8
+  },
+  "projectMemory": {
+    "_readme": "P3.3: графовая память фактов проекта (project_memory.mjs). storePath — файл памяти (ПУСТО = <harness>/data/p33-memory/memory.sqlite3); хранилище SQLite (node:sqlite) или JSON-fallback с атомарной записью. Приватно: файл остаётся на машине пользователя.",
+    "storePath": "",
+    "minScore": 0.5,
+    "defaultTopK": 5
+  },
+  "semantic": {
+    "_readme": "P3.3b: семантический индекс — локальные ONNX-эмбеддинги multilingual-e5-small (MIT) поверх BM25. enabled — эмбеддинг при index_project и semantic/hybrid-поиск; если модель не найдена в vendorDir/models/<model>/ — честный warn в stderr и индекс остаётся lexical (fail-open в lexical, не в ошибку). minScore — порог cosine уверенности semantic-режима (ниже — честный «не нашёл»); калиброван под ЦЕНТРИРОВАННЫЕ косинусы (коррекция анизотропии e5: сырые эмбеддинги делят общую компоненту, косинусы центрируются по среднему корпуса перед сравнением). vendorDir — каталог vendor (ПУСТО = <harness>/vendor; в git НЕ коммитится). Модель и векторы только на этой машине; в журнал пишутся метрики, не тексты. Скачивание на новой машине: node scripts/tools/fetch_semantic_model.mjs (sha256-проверка).",
+    "_readme_bundle": "BUNDLE: semantic выключен — ONNX-модели и vendor в .exe не входят (место + лицензионный шум); индекс остаётся lexical BM25 (fail-open по умолчанию).",
+    "enabled": false,
+    "model": "multilingual-e5-small",
+    "vendorDir": "",
+    "minScore": 0.12,
+    "batchSize": 32,
+    "maxSeqLen": 512,
+    "rrfK": 60,
+    "candidatePool": 20
+  },
+  "voice": {
+    "_readme": "P3.6: голос на ПК — локальный STT (faster-whisper small int8) + TTS (Piper ru_RU-denis-medium, CC0), consent-политика как в G5 хаба (voice_consents; own_voice/consented_third_party без согласия → отказ «хаб не синтезирует молча»; celebrity отклоняется; provenance synthesized:true). Модели: modelsDir (ПУСТО = <harness>/vendor/voice; в git НЕ коммитится), скачивание node scripts/tools/fetch_voice_models.mjs (sha256-пины). Python-движок: user-venv .venv-p36 (faster-whisper==1.2.1 + piper-tts==1.9.2, wheel win_amd64 — версии как в серверном voice-venv); интерпретатор — env HARNESS_PYTHON (приоритет) или pythonCommand здесь. allowedRoots — fail-closed allowlist корней для wavPath (аргументы модели не могут его расширить; пустой список = абсолютные пути запрещены). consentDb — SQLite (node:sqlite) или атомарный JSON-fallback. Аудит: только метрики (хеши/длины), БЕЗ текста аудио и полного текста TTS. HARNESS_VOICE_MOCK=1 — детерминированный мок-движок для тестов (без Python и моделей). SEA-whitelist НЕ расширяется: vendor-модели и Python-движок в SEA не входят (тот же риск, что onnxruntime-node в P3.5b) — голос живёт в sidecar-контуре с node.exe.",
+    "modelsDir": "",
+    "sttModel": "small",
+    "sttModelDir": "",
+    "piperVoicesDir": "",
+    "pluginsDir": "",
+    "consentDb": "",
+    "auditDir": "",
+    "ttsOutDir": "",
+    "allowedRoots": [
+      "C:\\Users\\User\\Documents\\deepseek-harness\\default-workspace"
+    ],
+    "maxWavBytes": 26214400,
+    "maxTtsChars": 2000,
+    "sttTimeoutMs": 120000,
+    "ttsTimeoutMs": 60000,
+    "cpuThreads": 2,
+    "pythonCommand": ""
+  }
+}

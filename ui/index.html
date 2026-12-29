@@ -1,76 +1,449 @@
 <!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Rui</title>
-  <!-- P4: стили сайд-кнопки обновлений (side-update.css) -->
-  <link rel="stylesheet" href="side-update.css" />
-  <style>
-    :root { --bg:#131314; --panel:#1e1f20; --border:#3c4043; --text:#e3e3e3; --muted:#9aa0a6; --blue:#2f81f7; }
-    * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
-    body { margin:0; background:var(--bg); color:var(--text); height:100vh; display:flex; align-items:center; justify-content:center; }
-    .box { width:min(420px, 90vw); background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:24px; text-align:center; }
-    h2 { margin:0 0 8px; font-size:20px; }
-    .muted { color:var(--muted); font-size:13.5px; line-height:1.45; }
-    .spin { width:26px; height:26px; border:3px solid var(--border); border-top-color:var(--blue); border-radius:50%; margin:16px auto; animation:s .8s linear infinite; }
-    @keyframes s { to { transform:rotate(360deg); } }
-    input { width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); margin:12px 0 10px; font-size:13.5px; }
-    button { padding:9px 16px; border-radius:8px; border:none; background:var(--blue); color:#fff; font-weight:600; cursor:pointer; font-size:13.5px; }
-    .hidden { display:none; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111418">
+  <title>Личный ИИ-хаб</title>
+  <!-- Rui Desktop (Этап 4): локальный режим — статика относительная (frontendDist Tauri
+       раздаёт каталог ui\ в корне окна; PWA-manifest локальному окну не нужен). -->
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="box">
-    <h2>Rui</h2>
-    <div id="loading">
-      <div class="spin"></div>
-      <div class="muted" id="st">Подключаюсь к серверу Rui…</div>
-    </div>
-    <div id="offline" class="hidden">
-      <div class="muted">Не удалось подключиться к серверу. Проверьте интернет или адрес ниже:</div>
-      <input id="url-in" value="https://disquisitive.duckdns.org:48721" />
-      <button onclick="retry()">Повторить</button>
+  <!-- Экран входа / первой регистрации -->
+  <div id="auth" class="hidden">
+    <form id="auth-form" class="card">
+      <h1>Личный ИИ-хаб</h1>
+      <p id="auth-hint">Вход в хаб</p>
+      <input id="auth-email" type="email" placeholder="Почта" autocomplete="username" required>
+      <input id="auth-password" type="password" placeholder="Пароль (мин. 8 символов)" autocomplete="current-password" required minlength="8">
+      <button id="auth-submit" type="submit">Войти</button>
+      <p id="auth-error" class="error hidden"></p>
+    </form>
+  </div>
+
+  <!-- Основное приложение -->
+  <div id="app" class="hidden">
+    <aside id="sidebar">
+      <div class="sidebar-top">
+        <button id="btn-new" type="button">+ Новый чат</button>
+        <!-- DSH UI: быстрое переключение темы (app.js вешает/снимает body[data-ds-dark-theme]) -->
+        <button id="btn-theme" type="button" title="Тема: светлая / тёмная / авто">◐</button>
+        <!-- DSH UI: сворачивание сайдбара в рельс 56px (класс .sidebar-collapsed на aside) -->
+        <button id="btn-sidebar-collapse" type="button" title="Свернуть сайдбар">⟨</button>
+        <button id="btn-menu" type="button" title="Меню" class="hidden-mobile">≡</button>
+      </div>
+      <input id="search" type="search" placeholder="Поиск по чатам…">
+      <div id="assistants-bar"></div>
+      <ul id="threads"></ul>
+      <!-- Rui Desktop (Этап 4 SA3): блок «Проект» — имя текущей папки (из /api/status
+           workspace), выбор папки (invoke('pick_folder') → POST /api/workspace),
+           переиндексация и компактный статус ручек/глазок (MCP ok/error/down,
+           screen_capture/screen_ocr, index). В хаб-режиме скрыт (app.js: local-mode). -->
+      <div id="project-block" class="hidden">
+        <div class="proj-title">Проект</div>
+        <div id="project-name" class="proj-name" title="">—</div>
+        <div class="proj-actions">
+          <button id="btn-pick-folder" type="button" title="Выбрать папку проекта">📁 Папка</button>
+          <button id="btn-reindex" type="button" class="secondary" title="Переиндексировать проект">↻ Индекс</button>
+        </div>
+        <div id="project-status" class="proj-status" aria-live="polite"></div>
+      </div>
+      <!-- P4: плашка обновлений — тихо появляется, если на хабе релиз харнесса новее
+           веб-версии (GET /hub/harness/update; содержимое строит app.js: версия,
+           changelog, «Скопировать команду» и скачивание под Bearer). Скрыта по умолчанию. -->
+      <div id="update-plate" class="hidden"></div>
+      <div class="sidebar-bottom">
+        <span id="who"></span>
+        <button id="btn-agent" type="button" title="Агент: оркестрация и дерево прогресса (P2 V2)">Агент</button>
+        <button id="btn-harness" type="button" title="Конфиг и журнал харнесса (rui-harness)">Харнесс</button>
+        <button id="btn-watchdog" type="button" title="Watchdog: состояние проверок сервера">Watchdog</button>
+        <!-- P2 M1+M2: память (кросс-чатовые факты о пользователе) и затраты (учёт ₽) -->
+        <button id="btn-memory" type="button" title="Память: факты о пользователе между чатами (P2 M1)">Память</button>
+        <button id="btn-usage" type="button" title="Затраты: учёт запросов и рублей по месяцам/дням (P2 M2)">Затраты</button>
+        <!-- P2 G5: голоса — реестр встроенных голосов и плагинов, license/provenance-бейджи,
+             consent-flow, установка плагина (инструкция + загрузка manifest через UI) -->
+        <button id="btn-voices" type="button" title="Голоса: встроенные голоса, плагины и согласия (P2 G5)">Голоса</button>
+        <button id="btn-logout" type="button" title="Выйти">Выход</button>
+      </div>
+    </aside>
+    <!-- DSH UI: затемнение под выездным сайдбаром на мобильных (app.js: class hidden ⇄ visible) -->
+    <div id="sidebar-backdrop" class="hidden"></div>
+
+    <main id="chat">
+      <header id="chat-header">
+        <span id="chat-title">Выбери или создай чат</span>
+        <!-- P2 G4: персона треда — system-prompt-пресет + голосовой профиль (🔊).
+             По умолчанию — текущее поведение (ассистент треда, «Дежурный ассистент»). -->
+        <select id="persona-selector" class="hidden" title="Персона чата: system-prompt-пресет и голос озвучки"></select>
+        <span id="chat-actions">
+          <!-- P2 M1: индикатор памяти «🧠 N» — клик открывает модал «Память».
+               N — число записей памяти; показывается после загрузки счётчика (0 — честно). -->
+          <button id="btn-memory-badge" type="button" class="hidden" title="Память: факты о пользователе">🧠 <span id="memory-count">0</span></button>
+          <button id="btn-export-md" type="button" title="Экспорт Markdown" class="hidden">⬇ MD</button>
+          <button id="btn-export-json" type="button" title="Экспорт JSON" class="hidden">⬇ JSON</button>
+          <button id="btn-del-thread" type="button" title="Удалить чат" class="hidden">🗑</button>
+        </span>
+      </header>
+      <div id="offline-banner" class="hidden">Нет сети — сообщения встанут в очередь и уйдут при восстановлении связи</div>
+      <!-- P2 V3: индикатор сжатого треда — виден только когда есть саммари (честное состояние) -->
+      <details id="summary-banner" class="summary-banner hidden">
+        <summary>📎 Тред сжат: саммари до сообщения №<span id="summary-n"></span> — нажми, чтобы раскрыть</summary>
+        <div id="summary-body" class="summary-body"></div>
+      </details>
+      <!-- P2 G3: tts-button — кнопка «▶︎ озвучить» у каждого сообщения ассистента
+       (создаётся в app.js; POST /hub/voice/tts → audio/wav → Audio element;
+       во время синтеза — «…синтезирую» + disabled, во время воспроизведения — «⏹ стоп») -->
+      <!-- DSH UI: колонка чата clamp(680px, 64%, 880px) вокруг #messages и #composer -->
+      <div class="chat-col">
+        <div id="messages"><div class="empty">Напиши первое сообщение — хаб на связи</div></div>
+        <!-- DSH UI: настройки с левой вертикальной колонкой #settings-nav (на <=768px — верхние пилюли).
+             Секции .sp-section[data-section] переключаются классом .active (app.js). -->
+        <div id="settings-panel" class="hidden">
+          <nav id="settings-nav">
+            <button type="button" class="sp-nav-btn active" data-section="assistant">Ассистент</button>
+            <button type="button" class="sp-nav-btn" data-section="sampling">Сэмплинг</button>
+            <button type="button" class="sp-nav-btn" data-section="theme">Тема</button>
+            <button type="button" class="sp-nav-btn" data-section="telemetry">Телеметрия</button>
+          </nav>
+          <div class="sp-body">
+            <div class="sp-section active" data-section="assistant">
+              <div class="sp-row">
+                <label>Ассистент <select id="sp-assistant"></select></label>
+                <label class="sp-check"><input id="sp-think" type="checkbox"> thinking</label>
+                <button id="sp-save" type="button" class="secondary" title="Сохранить текущие ручки как дефолт персоны">В ассистента</button>
+              </div>
+              <div class="sp-hint">Ручки применяются к каждому сообщению этого треда (P1 A1). «В ассистента» — сохранить как дефолт персоны.</div>
+            </div>
+            <div class="sp-section" data-section="sampling">
+              <div class="sp-row">
+                <label>Температура <input id="sp-temp" type="number" min="0" max="2" step="0.1"></label>
+                <label>top_p <input id="sp-topp" type="number" min="0" max="1" step="0.05"></label>
+                <label>freq <input id="sp-freq" type="number" min="-2" max="2" step="0.1"></label>
+                <label>pres <input id="sp-pres" type="number" min="-2" max="2" step="0.1"></label>
+                <label>max_tokens <input id="sp-maxtok" type="number" min="64" max="8192" step="64"></label>
+              </div>
+            </div>
+            <div class="sp-section" data-section="theme">
+              <div class="sp-row">
+                <label>Тема оформления
+                  <select id="theme-select" title="Тема: авто (системная), светлая или тёмная">
+                    <option value="auto">Авто (системная)</option>
+                    <option value="light">Светлая</option>
+                    <option value="dark">Тёмная</option>
+                  </select>
+                </label>
+              </div>
+              <div class="sp-hint">«Авто» следует за системной темой; быстрый переключатель ◐ в сайдбаре.</div>
+            </div>
+            <div class="sp-section" data-section="telemetry">
+              <div class="sp-row">
+                <label class="sp-check"><input id="telemetry-toggle" type="checkbox"> Отправлять анонимные отчёты о сбоях</label>
+              </div>
+              <div class="sp-hint">Только технические ошибки без ваших переписок и ключей.</div>
+            </div>
+          </div>
+        </div>
+        <div id="composer">
+          <!-- Rui Desktop (Этап 4 SA3): сегмент-переключатель режима агента
+               Plan (только чтение) / Build (действие). Переключение → POST /api/mode;
+               текущий режим при загрузке — из /api/status. Виден только в local-mode. -->
+          <div id="mode-seg" class="seg hidden" role="group" aria-label="Режим агента">
+            <button id="mode-plan" type="button" class="seg-btn" title="Plan — только чтение, без действий">Plan</button>
+            <button id="mode-build" type="button" class="seg-btn" title="Build — действия и инструменты">Build</button>
+          </div>
+          <button id="btn-settings" type="button" title="Ручки ответа (температура, thinking…)">⚙</button>
+          <!-- P2 G3: голосовой ввод — запись → STT → текст в поле ввода (НЕ авто-отправка).
+               Во время записи/расшифровки кнопка disabled+флаг; остановка — voice-stop-button. -->
+          <button id="mic-button" type="button" title="Голосовой ввод: нажми, чтобы записать; стоп — ⏹">🎙</button>
+          <span id="voice-rec-indicator" class="hidden" title="Идёт запись">
+            <span class="rec-dot"></span><span id="voice-rec-timer">0:00</span>
+          </span>
+          <button id="voice-stop-button" type="button" class="hidden" title="Остановить запись">⏹ стоп</button>
+          <textarea id="input" rows="1" placeholder="Сообщение… (Enter — отправить, Shift+Enter — перенос)"></textarea>
+          <button id="btn-send" type="button" title="Отправить">➤</button>
+          <button id="btn-stop" type="button" title="Остановить генерацию" class="hidden">■</button>
+        </div>
+      </div>
+      <div id="status"></div>
+    </main>
+  </div>
+
+  <!-- P1 B1: редактор ассистента -->
+  <div id="assistant-modal" class="hidden">
+    <div class="card">
+      <h1>Ассистент</h1>
+      <input id="am-name" type="text" placeholder="Имя" autocomplete="off">
+      <textarea id="am-prompt" rows="4" placeholder="Системный промпт: кто отвечает, каким тоном"></textarea>
+      <input id="am-model" type="text" placeholder="Модель (пусто = дежурная)" autocomplete="off">
+      <div class="am-row">
+        <label>temp <input id="am-temp" type="number" min="0" max="2" step="0.1"></label>
+        <label>top_p <input id="am-topp" type="number" min="0" max="1" step="0.05"></label>
+        <label>max_tok <input id="am-maxtok" type="number" min="64" max="8192" step="64"></label>
+        <label class="sp-check"><input id="am-think" type="checkbox"> thinking</label>
+      </div>
+      <div class="am-row">
+        <button id="am-save" type="button">Сохранить</button>
+        <button id="am-delete" type="button" class="danger hidden">Удалить</button>
+        <button id="am-close" type="button" class="secondary">Закрыть</button>
+      </div>
+      <p id="am-error" class="error hidden"></p>
     </div>
   </div>
-  <script>
-    const DEFAULT_URL = "https://disquisitive.duckdns.org:48721";
-    async function boot() {
-      const url = (localStorage.getItem("rui_server_url") || DEFAULT_URL).trim().replace(/\/+$/, "");
-      document.getElementById("url-in").value = url;
-      document.getElementById("loading").classList.remove("hidden");
-      document.getElementById("offline").classList.add("hidden");
-      // P4-fix: health-check не имеет права держать окно в бесконечной загрузке.
-      // Таймаут 6 с; при любой неудаче (timeout, ошибка моста, false) — честный
-      // офлайн-бокс с причиной, а не вечный спиннер.
-      let ok = false;
-      try {
-        ok = await Promise.race([
-          window.__TAURI__.core.invoke("check_server_health", { url }),
-          new Promise((res) => setTimeout(() => res("timeout"), 6000)),
-        ]);
-      } catch (_) {
-        ok = false;
-      }
-      if (ok === true) {
-        window.location.replace(url);
-        return;
-      }
-      document.getElementById("loading").classList.add("hidden");
-      const st = document.getElementById("st");
-      if (st && ok === "timeout") {
-        st.textContent = "Сервер не ответил за 6 секунд. Попробуйте ещё раз или укажите адрес вручную.";
-      }
-      document.getElementById("offline").classList.remove("hidden");
-    }
-    function retry() {
-      const v = document.getElementById("url-in").value.trim();
-      if (v) localStorage.setItem("rui_server_url", v);
-      boot();
-    }
-    boot();
-  </script>
-  <!-- P4: модуль сайд-кнопки обновлений (автообнаружение, подсветка, поповер действий) -->
-  <script type="module" src="side-update.js"></script>
+
+  <!-- P1.5 A3v1: харнесс — конфиг rui-harness + журнал сессий -->
+  <div id="harness-modal" class="hidden">
+    <div class="card harness-card">
+      <h1>Харнесс</h1>
+      <div class="h-tabs">
+        <button id="h-tab-config" type="button" class="active">Конфиг</button>
+        <button id="h-tab-journal" type="button">Журнал</button>
+      </div>
+      <div id="h-pane-config">
+        <div id="h-config-empty" class="h-empty hidden">
+          <p>Конфиг не задан.</p>
+          <button id="h-create" type="button" class="secondary">Создать (дефолты движка)</button>
+        </div>
+        <div id="h-config-form" class="h-form hidden">
+          <fieldset>
+            <legend>provider</legend>
+            <label>baseUrl <input id="h-base-url" type="text" placeholder="http://127.0.0.1:8081" autocomplete="off"></label>
+            <label>model <input id="h-model" type="text" placeholder="Qwen3.5-9B-Q4_K_M" autocomplete="off"></label>
+          </fieldset>
+          <fieldset>
+            <legend>sampling</legend>
+            <div class="h-row">
+              <label>temperature <input id="h-temp" type="number" min="0" max="2" step="0.1"></label>
+              <label>top_p <input id="h-topp" type="number" min="0" max="1" step="0.05"></label>
+              <label>max_tokens <input id="h-maxtok" type="number" min="64" max="8192" step="64"></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>tools <span class="h-hint">— по одной на строку</span></legend>
+            <textarea id="h-tools" rows="4" placeholder="read_file&#10;edit_file"></textarea>
+          </fieldset>
+          <fieldset>
+            <legend>prompts</legend>
+            <textarea id="h-prompts" rows="3" placeholder="Системный промпт харнесса"></textarea>
+          </fieldset>
+          <fieldset>
+            <legend>budget <span class="h-hint">— ключ=целое, по одному на строку</span></legend>
+            <textarea id="h-budget" rows="3" placeholder="maxStepsPerTurn=30&#10;toolResultCapChars=8000"></textarea>
+          </fieldset>
+        </div>
+        <div class="am-row">
+          <button id="h-load" type="button" class="secondary">Загрузить</button>
+          <button id="h-save" type="button">Сохранить</button>
+          <button id="h-close" type="button" class="secondary">Закрыть</button>
+        </div>
+        <p id="h-msg" class="h-ok hidden"></p>
+        <p id="h-error" class="error hidden"></p>
+      </div>
+      <div id="h-pane-journal" class="hidden">
+        <div class="h-row">
+          <button id="h-refresh" type="button" class="secondary">Обновить</button>
+          <span class="h-hint">последние 50 записей</span>
+        </div>
+        <p id="h-journal-empty" class="h-empty hidden">Журнал пуст</p>
+        <div id="h-table-wrap" class="h-table-wrap hidden">
+          <table id="h-journal-table">
+            <thead><tr><th>время</th><th>session</th><th>kind</th><th>summary</th><th>metrics</th></tr></thead>
+            <tbody id="h-journal-body"></tbody>
+          </table>
+        </div>
+        <p id="h-journal-error" class="error hidden"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2 H2: watchdog — лента событий и состояние проверок сервера (read-only) -->
+  <div id="watchdog-modal" class="hidden">
+    <div class="card wd-card">
+      <h1>Watchdog</h1>
+      <div id="wd-summary" class="wd-summary hidden">
+        <div class="wd-sum-item wd-ok"><span id="wd-ok-n" class="wd-n">0</span><span class="wd-l">ok</span></div>
+        <div class="wd-sum-item wd-warn"><span id="wd-warn-n" class="wd-n">0</span><span class="wd-l">warn</span></div>
+        <div class="wd-sum-item wd-fail"><span id="wd-fail-n" class="wd-n">0</span><span class="wd-l">fail</span></div>
+        <div class="wd-run">последний прогон:<br><span id="wd-last-run">—</span></div>
+      </div>
+      <div class="h-row">
+        <button id="wd-refresh" type="button" class="secondary">Обновить</button>
+        <span class="h-hint">read-only · состояние watchdog-каталога</span>
+      </div>
+      <p id="wd-empty" class="h-empty hidden">Данных пока нет — watchdog ещё не отчитывался</p>
+      <p id="wd-error" class="error hidden"></p>
+      <div id="wd-checks-wrap" class="h-table-wrap hidden">
+        <table id="wd-checks-table">
+          <thead><tr><th>проверка</th><th>статус</th><th>detail</th></tr></thead>
+          <tbody id="wd-checks-body"></tbody>
+        </table>
+      </div>
+      <details id="wd-report-details" class="wd-report hidden">
+        <summary id="wd-report-summary">Последний отчёт</summary>
+        <pre id="wd-report-text"></pre>
+      </details>
+      <div id="wd-reports-wrap" class="hidden">
+        <div class="wd-reports-title">последние отчёты</div>
+        <ul id="wd-reports" class="wd-reports"></ul>
+      </div>
+      <div class="am-row">
+        <button id="wd-close" type="button" class="secondary">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2 V2: агент — оркестрация (2–3 субагента) и дерево прогресса через SSE -->
+  <div id="agent-modal" class="hidden">
+    <div class="card agent-card">
+      <h1>Агент</h1>
+      <textarea id="ag-task" rows="3" placeholder="Сложная задача… Оркестрация разобьёт её на 2–3 параллельных субагента и сводку"></textarea>
+      <div class="ag-row">
+        <label class="sp-check"><input id="ag-orchestrate" type="checkbox" checked> Оркестрация</label>
+        <label class="sp-check"><input id="ag-verify" type="checkbox"> Верификатор</label>
+        <button id="ag-run" type="button">Запустить</button>
+        <button id="ag-stop" type="button" class="secondary hidden">Стоп</button>
+        <button id="ag-close" type="button" class="secondary">Закрыть</button>
+      </div>
+      <p id="ag-error" class="error hidden"></p>
+      <div id="ag-tree-wrap" class="hidden">
+        <details id="ag-tree-details" open>
+          <summary id="ag-tree-summary">Дерево прогресса</summary>
+          <div id="ag-tree" class="ag-tree"></div>
+        </details>
+      </div>
+      <div id="ag-answer" class="ag-answer hidden"></div>
+      <div id="ag-status" class="sp-hint"></div>
+    </div>
+  </div>
+
+  <!-- P2 M1: память — кросс-чатовые факты о пользователе (CRUD через /hub/memory).
+       Список карточек (kind-бейдж, текст, дата), форма добавления, inline-редактирование,
+       удаление с подтверждением, честные пустое состояние и ошибки. -->
+  <div id="memory-modal" class="hidden">
+    <div class="card mem-card">
+      <h1>Память</h1>
+      <p class="mem-hint">Факты о пользователе, которые хаб помнит между чатами. Добавляются вручную — модель их не выдумывает и не извлекает сама.</p>
+      <div class="mem-form">
+        <select id="mem-kind" title="Тип записи">
+          <option value="fact">факт</option>
+          <option value="preference">предпочтение</option>
+          <option value="note">заметка</option>
+        </select>
+        <textarea id="mem-text" rows="2" maxlength="2000" placeholder="Новый факт о пользователе… (до 2000 символов)"></textarea>
+        <button id="mem-add" type="button">Добавить</button>
+      </div>
+      <p id="mem-error" class="error hidden"></p>
+      <p id="mem-empty" class="h-empty hidden">Память пуста — добавь первый факт</p>
+      <div id="mem-list" class="mem-list"></div>
+      <div class="am-row">
+        <button id="mem-close" type="button" class="secondary">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2 M2: затраты — учёт запросов к модели и стоимости в ₽ (GET /hub/usage).
+       Переключатель месяц/день, сводка крупно, таблица по дням; цены — из env сервера,
+       если не заданы — честная пометка «цены не заданы» и rubles=null. -->
+  <div id="usage-modal" class="hidden">
+    <div class="card us-card">
+      <h1>Затраты</h1>
+      <div class="us-controls">
+        <div class="us-period">
+          <button id="us-period-month" type="button" class="active">Месяц</button>
+          <button id="us-period-day" type="button">День</button>
+        </div>
+        <input id="us-date" type="month" title="Период">
+        <button id="us-refresh" type="button" class="secondary">Обновить</button>
+      </div>
+      <div id="us-totals" class="us-totals hidden">
+        <div class="us-sum-item"><span id="us-requests" class="us-n">0</span><span class="us-l">запросов</span></div>
+        <div class="us-sum-item"><span id="us-tokens" class="us-n">0</span><span class="us-l">токенов</span></div>
+        <div class="us-sum-item"><span id="us-rubles" class="us-n us-rub">—</span><span class="us-l">₽</span></div>
+      </div>
+      <p id="us-prices-hint" class="us-hint hidden">Цены не заданы — укажите в env сервера AIHUB_PRICE_PROMPT_RUB и AIHUB_PRICE_COMPLETION_RUB (₽ за 1000 токенов)</p>
+      <p id="us-empty" class="h-empty hidden">За этот период запросов к модели не было</p>
+      <p id="us-error" class="error hidden"></p>
+      <div id="us-table-wrap" class="h-table-wrap hidden">
+        <table id="us-table">
+          <thead><tr><th>дата</th><th>запросы</th><th>токены</th><th>₽</th></tr></thead>
+          <tbody id="us-table-body"></tbody>
+        </table>
+      </div>
+      <div class="am-row">
+        <button id="us-close" type="button" class="secondary">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2 G5: голоса — реестр голосовых плагинов (research «Голоса — легальность и плагины»).
+       Список голосов (встроенные + плагины) с license-бейджами и provenance-бейджем
+       «синтезировано», статус регистрации плагина (ок / отклонён + честная причина),
+       consent-форма (select consent_type + textarea + чекбокс + кнопка, disabled от двойного
+       клика), инструкция установки плагина (модели кладёт пользователь сам по SSH;
+       manifest загружается через UI как base64-json). Пустое состояние и честные ошибки. -->
+  <div id="voices-modal" class="hidden">
+    <div class="card vc-card">
+      <h1>Голоса</h1>
+      <p class="vc-hint">Встроенные голоса и плагины. Все голоса синтезируются локально (Piper) — хаб не распространяет и не курирует голоса знаменитостей.</p>
+      <div class="h-row">
+        <button id="vc-refresh" type="button" class="secondary">Обновить</button>
+        <span class="h-hint" id="vc-catalog">каталог плагинов</span>
+      </div>
+      <p id="vc-error" class="error hidden"></p>
+      <div id="vc-list" class="vc-list"></div>
+      <p id="vc-empty" class="h-empty hidden">Голосов нет</p>
+
+      <!-- consent-форма: запись согласия (timestamp + текст); чекбокс — подтверждение прав -->
+      <div id="vc-consent" class="vc-consent hidden">
+        <h2>Согласие · голос <span id="vc-consent-voice"></span></h2>
+        <select id="vc-consent-type" title="Тип согласия">
+          <option value="own_voice">own_voice — собственный голос</option>
+          <option value="consented_third_party">consented_third_party — чужой голос с согласия</option>
+          <option value="public_domain_dataset">public_domain_dataset — открытый датасет</option>
+          <option value="synthetic_persona">synthetic_persona — синтетическая персона</option>
+        </select>
+        <textarea id="vc-consent-text" rows="3" maxlength="2000" placeholder="Текст согласия (не короче 20 символов): на что именно и на какой голос вы соглашаетесь"></textarea>
+        <label class="sp-check"><input id="vc-consent-check" type="checkbox"> Подтверждаю права / согласие владельца голоса</label>
+        <div class="am-row">
+          <button id="vc-consent-submit" type="button">Записать согласие</button>
+          <button id="vc-consent-cancel" type="button" class="secondary">Отмена</button>
+        </div>
+        <p id="vc-consent-msg" class="error hidden"></p>
+      </div>
+
+      <!-- Установка плагина: модели пользователь кладёт на сервер сам (SSH);
+           manifest загружается через UI (base64-json); файлы моделей через UI НЕ грузятся -->
+      <details id="vc-install">
+        <summary>Установка плагина</summary>
+        <p class="vc-hint">1. Положите файлы моделей на сервер по SSH: <code>/home/etra/voice-plugins/&lt;voice_id&gt;/</code> — файлы <code>&lt;voice_id&gt;.onnx</code> и <code>&lt;voice_id&gt;.onnx.json</code>.</p>
+        <p class="vc-hint">2. Загрузите manifest voice-plugin.json (модели через UI не загружаются):</p>
+        <div class="vc-upload-row">
+          <input id="vc-manifest-file" type="file" accept=".json,application/json" title="voice-plugin.json">
+          <button id="vc-manifest-upload" type="button">Загрузить manifest</button>
+        </div>
+        <p id="vc-manifest-msg" class="error hidden"></p>
+        <pre class="vc-example">Пример voice-plugin.json:
+{
+  "voice_id": "my-voice",
+  "name": "Мой голос",
+  "license": "CC0 1.0",
+  "consent": { "type": "own_voice" },
+  "provenance": "собственный голос, записан и синтезирован локально",
+  "model_hashes": { "my-voice.onnx": "sha256-хеш-файла" }
+}</pre>
+      </details>
+      <div class="am-row">
+        <button id="vc-close" type="button" class="secondary">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rui Desktop (Этап 4): vendor-библиотеки локально (vendor\), пути относительные.
+       sw.js не подключаем: локальному окну Service Worker не нужен. -->
+  <script src="vendor/markdown-it.min.js"></script>
+  <script src="vendor/highlight.min.js"></script>
+  <script src="vendor/purify.min.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

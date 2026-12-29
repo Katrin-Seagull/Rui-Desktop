@@ -29,7 +29,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,11 +57,6 @@ pub struct HarnessFileConfig {
     pub node_bin: Option<String>,
     #[serde(default)]
     pub config_path: Option<String>,
-    /// P3.5b: явный путь к SEA-артефакту харнесса (single-exe, запускается без node).
-    /// Приоритет: sidecarExe (harness.json) → env RUI_SIDECAR_EXE → <exe_dir>/<artifact>
-    /// → <harness_dir>/<artifact>. Не найден — текущий путь node + src/cli.js.
-    #[serde(default)]
-    pub sidecar_exe: Option<String>,
 }
 
 /// Разрешённая конфигурация sidecar'а.
@@ -71,8 +66,6 @@ pub struct SidecarConfig {
     pub node_bin: String,
     pub config_path: PathBuf,
     pub log_file: PathBuf,
-    /// P3.5b: SEA-артефакт (если разрешён); None — путь node + src/cli.js.
-    pub sidecar_exe: Option<PathBuf>,
 }
 
 /// Внутреннее состояние (сериализуется в UI через SidecarStatus).
@@ -101,8 +94,6 @@ pub struct SidecarStatus {
     pub node_bin: Option<String>,
     pub config_path: Option<String>,
     pub log_file: Option<String>,
-    /// P3.5b: тип артефакта для панели «Руки»: "sea-exe" | "node" | None (конфиг не разрешён).
-    pub artifact: Option<String>,
     pub busy: bool,
     pub updated_at: String,
 }
@@ -173,57 +164,17 @@ pub fn resolve_node_bin(explicit: Option<&str>) -> String {
     "node".to_string()
 }
 
-/// P3.5b: имя SEA-артефакта харнесса для текущей платформы
-/// (rui-harness-win-x64.exe / rui-harness-linux-x64 — см. harness/scripts/build-sea.mjs).
-pub fn sea_artifact_name() -> String {
-    let os = std::env::consts::OS; // "windows" | "linux" | "macos" | …
-    let arch = std::env::consts::ARCH; // "x86_64" | "aarch64" | …
-    let os_part = if os == "windows" { "win" } else { os };
-    let arch_part = if arch == "x86_64" { "x64" } else { arch };
-    let name = format!("rui-harness-{os_part}-{arch_part}");
-    if os == "windows" {
-        format!("{name}.exe")
-    } else {
-        name
-    }
-}
-
-/// P3.5b: разрешение SEA-артефакта sidecar'а.
-///
-/// Порядок: явный путь (harness.json sidecarExe) → env RUI_SIDECAR_EXE →
-/// <exe_dir>/<artifact> → <harness_dir>/<artifact>. Относительные явные пути
-/// разрешаются от exe_dir. Возвращает первый существующий файл; None —
-/// артефакта нет, sidecar работает по прежнему пути node + src/cli.js.
-pub fn resolve_sidecar_exe(explicit: Option<&str>, exe_dir: &Path, harness_dir: &Path) -> Option<PathBuf> {
-    let name = sea_artifact_name();
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(e) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = Path::new(e);
-        candidates.push(if p.is_absolute() { p.to_path_buf() } else { exe_dir.join(p) });
-    }
-    if let Ok(e) = std::env::var("RUI_SIDECAR_EXE") {
-        let t = e.trim();
-        if !t.is_empty() {
-            let p = Path::new(t);
-            candidates.push(if p.is_absolute() { p.to_path_buf() } else { exe_dir.join(p) });
-        }
-    }
-    candidates.push(exe_dir.join(&name));
-    candidates.push(harness_dir.join(&name));
-    candidates.into_iter().find(|p| p.is_file())
-}
-
 fn mask_patterns() -> &'static Vec<(Regex, &'static str)> {
     static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         vec![
             (Regex::new(r"sk-[A-Za-z0-9_\-]{8,}").unwrap(), "sk-***"),
-            (Regex::new(r#"(?i)\b(api[_-]?key|token|secret|password)?(["':=\s]+)?bearer\s+[A-Za-z0-9._\-]{8,}"#).unwrap(), "${1}${2}Bearer \u{0}MASK\u{0}"),
+            (Regex::new(r"(?i)bearer\s+[A-Za-z0-9._\-]{8,}").unwrap(), "Bearer ***"),
             (Regex::new(r"ghp_[A-Za-z0-9]{20,}").unwrap(), "ghp_***"),
             (Regex::new(r"github_pat_[A-Za-z0-9_]{20,}").unwrap(), "github_pat_***"),
             (Regex::new(r"xox[bpars]-[A-Za-z0-9\-]{10,}").unwrap(), "xox***"),
             (
-                Regex::new(r#"(?i)(api[_-]?key|token|secret|password)(["':=\s]+)[^\s"',;}{)\u{0}]{7,}"#).unwrap(), // порог 7 симв.: слово-маркер Bearer (6) не съедается как значение секрета
+                Regex::new(r#"(?i)(api[_-]?key|token|secret|password)(["':=\s]+)[^\s"',;}{)]{6,}"#).unwrap(),
                 "$1$2***",
             ),
         ]
@@ -237,7 +188,6 @@ pub fn mask_log_line(line: &str) -> String {
     for (re, repl) in mask_patterns() {
         out = re.replace_all(&out, *repl).into_owned();
     }
-    out = out.replace("\u{0}MASK\u{0}", "***");
     // Длинные hex-строки (32+): оставляем первые/последние 4 символа.
     static HEX_RE: OnceLock<Regex> = OnceLock::new();
     let hex = HEX_RE.get_or_init(|| Regex::new(r"\b[A-Fa-f0-9]{32,}\b").unwrap());
@@ -341,19 +291,16 @@ impl SidecarManager {
             )
         })?;
         let node_bin = resolve_node_bin(file_cfg.node_bin.as_deref());
-        // P3.5b: SEA-артефакт — если найден, sidecar спавнит сам exe (без node/npm).
-        let sidecar_exe = resolve_sidecar_exe(file_cfg.sidecar_exe.as_deref(), &exe_dir, &harness_dir);
         let config_path = file_cfg
             .config_path
             .as_deref()
             .map(PathBuf::from)
             .unwrap_or_else(|| harness_dir.join("config.json"));
         let log_file = self.data_dir.join("sidecar.log");
-        let cfg = SidecarConfig { harness_dir, node_bin, config_path, log_file, sidecar_exe };
+        let cfg = SidecarConfig { harness_dir, node_bin, config_path, log_file };
         self.append_log(&format!(
-            "[resolve] harness_dir={} artifact={} node_bin={} config_path={} log={}",
+            "[resolve] harness_dir={} node_bin={} config_path={} log={}",
             cfg.harness_dir.display(),
-            if cfg.sidecar_exe.is_some() { "sea-exe" } else { "node" },
             cfg.node_bin,
             cfg.config_path.display(),
             cfg.log_file.display(),
@@ -388,16 +335,9 @@ impl SidecarManager {
     }
 
     fn spawn_child(&self, cfg: &SidecarConfig, cmd: &str, args: &[String]) -> std::io::Result<Child> {
-        // P3.5b: SEA-артефакт — спавним сам exe; аргументы те же, что у пути node+cli.js
-        // (loader.cjs разбирает --config/<cmd> идентично CLI-контракту src/cli.js).
-        let mut c = match cfg.sidecar_exe.as_ref() {
-            Some(exe) => Command::new(exe),
-            None => Command::new(&cfg.node_bin),
-        };
-        if cfg.sidecar_exe.is_none() {
-            let cli = cfg.harness_dir.join("src").join("cli.js");
-            c.arg(&cli);
-        }
+        let cli = cfg.harness_dir.join("src").join("cli.js");
+        let mut c = Command::new(&cfg.node_bin);
+        c.arg(&cli);
         c.arg("--config");
         c.arg(&cfg.config_path);
         c.arg(cmd);
@@ -649,7 +589,6 @@ impl SidecarManager {
             consecutive_failures: st.consecutive_failures,
             harness_dir: cfg.as_ref().map(|c| c.harness_dir.display().to_string()),
             node_bin: cfg.as_ref().map(|c| c.node_bin.clone()),
-            artifact: cfg.as_ref().map(|c| (if c.sidecar_exe.is_some() { "sea-exe" } else { "node" }).to_string()),
             config_path: cfg.as_ref().map(|c| c.config_path.display().to_string()),
             log_file: cfg.as_ref().map(|c| c.log_file.display().to_string()),
             busy: self.busy.load(Ordering::SeqCst),
@@ -692,6 +631,391 @@ impl SidecarManager {
                 out.exit_code,
                 out.stderr.chars().take(400).collect::<String>()
             ))
+        }
+    }
+}
+
+// ===== P4.5: демон харнесса (контракт RUI_DAEMON_READY) =====
+//
+// Отличие от SidecarManager (one-shot CLI): демон — долгоживущий процесс
+// (<node> daemon.js --port 0 --token <32-byte-hex> --workspace <dir>), который
+// после бинда на 127.0.0.1 печатает в stdout ОДНУ строку:
+//   RUI_DAEMON_READY {"port":<port>,"pid":<pid>}
+// и дальше живёт, пока живо приложение. Токен нужен фронтенду для запросов к
+// демону; URL — http://127.0.0.1:<port>.
+//
+// Гарантии:
+//   1) токен — 32 случайных байта в hex (rand; крийт уже в графе через tauri,
+//      locked 0.10.5 — добавлена та же мажорная версия, без нового крийта);
+//   2) ожидание READY — с таймаутом DAEMON_READY_TIMEOUT (15 с): по истечении
+//      процесс убивается, сирот не остаётся;
+//   3) stdout/stderr демона после READY дренируются отдельными потоками
+//      в daemon.log (с mask_log_line) — pipe не переполняется и не блокирует
+//      демон;
+//   4) завершение: shutdown() (kill по handle + wait) вызывается из lib.rs при
+//      RunEvent::Exit/ExitRequested, при выходе из трея и в Drop — идемпотентно.
+//
+// Путь к workspace (корень, где лежит harness/src/daemon.js): env RUI_WORKSPACE
+// → подъём от exe_dir (dev-сборка: target/debug → … → default-workspace) →
+// фолбэк-абсолютный путь из контракта. Путь к node: harness.json nodeBin →
+// env RUI_NODE → "node" (та же логика, что у sidecar'а).
+
+/// Префикс строки готовности демона (контракт).
+pub const DAEMON_READY_PREFIX: &str = "RUI_DAEMON_READY";
+/// Таймаут ожидания строки READY: по истечении процесс убивается.
+pub const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Фолбэк-корень workspace, если не найден обходом от exe_dir (путь из контракта P4.5).
+pub const DAEMON_WORKSPACE_FALLBACK: &str =
+    r"C:\Users\User\Documents\deepseek-harness\default-workspace";
+
+/// Соединение демона для фронтенда: порт, токен, pid.
+#[derive(Debug, Clone, Serialize)]
+pub struct DaemonInfo {
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+}
+
+/// Разбор строки готовности: `RUI_DAEMON_READY {"port":<port>,"pid":<pid>}`.
+/// None — строка не подходит (префикса нет / не JSON / нет полей).
+pub fn parse_ready_line(line: &str) -> Option<(u16, u32)> {
+    let rest = line.trim().strip_prefix(DAEMON_READY_PREFIX)?;
+    let v: Value = serde_json::from_str(rest.trim()).ok()?;
+    let port = v.get("port")?.as_u64()? as u16;
+    let pid = v.get("pid")?.as_u64()? as u32;
+    Some((port, pid))
+}
+
+/// Случайный 32-байтный hex-токен (64 символа). rand уже в графе зависимостей
+/// (через tauri, locked 0.10.5) — используем ту же мажорную версию.
+pub fn generate_token() -> String {
+    use rand::Rng;
+    let mut buf = [0u8; 32];
+    rand::rng().fill_bytes(&mut buf);
+    buf.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// Разрешение корня workspace (каталога, где лежит harness/src/daemon.js).
+///
+/// Порядок: явный путь (env RUI_WORKSPACE) → подъём от exe_dir (до 8 уровней:
+/// dev-сборка target/debug → target → src-tauri → Rui-Desktop → repos →
+/// default-workspace) → фолбэк (если задан). Возвращает None, если daemon.js
+/// не найден нигде — вызывающий даёт честную ошибку.
+pub fn resolve_workspace(
+    explicit: Option<&str>,
+    exe_dir: &Path,
+    fallback: Option<&Path>,
+) -> Option<PathBuf> {
+    let has_daemon = |d: &Path| d.join("harness").join("src").join("daemon.js").is_file();
+    if let Some(e) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = Path::new(e);
+        let joined = exe_dir.join(p);
+        let abs = normalize_dir(if p.is_absolute() { p } else { joined.as_path() });
+        if has_daemon(&abs) {
+            return Some(abs);
+        }
+    }
+    let mut cur = Some(exe_dir.to_path_buf());
+    for _ in 0..8 {
+        let d = cur?;
+        if has_daemon(&d) {
+            return Some(d);
+        }
+        cur = d.parent().map(|p| p.to_path_buf());
+    }
+    fallback.filter(|f| has_daemon(f)).map(|f| normalize_dir(f))
+}
+
+/// Дописать маскированную строку в журнал (ротация при >2 МБ). Общая для
+/// DaemonManager и его drain-потоков.
+fn append_masked_line(log_file: &Path, text: &str) {
+    let masked = mask_log_line(text);
+    if let Ok(meta) = fs::metadata(log_file) {
+        if meta.len() > 2 * 1024 * 1024 {
+            let _ = fs::rename(log_file, log_file.with_extension("log.1"));
+        }
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_file) {
+        let _ = f.write_all(format!("[{}] {}\n", now_str(), masked).as_bytes());
+    }
+}
+
+/// Менеджер демона. Managed-state в Tauri (Arc<DaemonManager>); потокобезопасен.
+pub struct DaemonManager {
+    node_bin: String,
+    /// BUNDLE (Этап 4): resource-каталог установленного приложения (в dev — None).
+    /// Внутри лежат встроенные harness/ и node.exe; см. start_inner.
+    resource_dir: Option<PathBuf>,
+    log_file: PathBuf,
+    token: String,
+    info: Mutex<Option<DaemonInfo>>,
+    child: Mutex<Option<Child>>,
+    last_error: Mutex<Option<String>>,
+    starting: AtomicBool,
+}
+
+impl DaemonManager {
+    pub fn new(data_dir: PathBuf, resource_dir: Option<PathBuf>) -> Arc<Self> {
+        let _ = fs::create_dir_all(&data_dir);
+        // Токен генерируется один раз на запуск приложения (живёт в памяти).
+        // node_bin — фолбэк: harness.json nodeBin → RUI_NODE → "node"; приоритет у
+        // встроенного node.exe из resource_dir (см. start_inner).
+        let file_cfg: HarnessFileConfig = fs::read_to_string(data_dir.join("harness.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Arc::new(Self {
+            node_bin: resolve_node_bin(file_cfg.node_bin.as_deref()),
+            resource_dir,
+            log_file: data_dir.join("daemon.log"),
+            token: generate_token(),
+            info: Mutex::new(None),
+            child: Mutex::new(None),
+            last_error: Mutex::new(None),
+            starting: AtomicBool::new(false),
+        })
+    }
+
+    fn lock_info(&self) -> std::sync::MutexGuard<'_, Option<DaemonInfo>> {
+        self.info.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_error(&self, e: &str) {
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
+        append_masked_line(&self.log_file, &format!("[daemon] error: {}", e));
+    }
+
+    /// Текущее соединение демона (None — ещё не поднялся / остановлен).
+    pub fn info(&self) -> Option<DaemonInfo> {
+        self.lock_info().clone()
+    }
+
+    /// Последняя ошибка запуска (для честного текста в UI).
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Блокирующий запуск демона: spawn → ожидание RUI_DAEMON_READY (≤15 с) →
+    /// сохранение {port, token, pid} и запуск drain-потоков stdout/stderr.
+    /// Вызывается из lib.rs через spawn_blocking (не блокирует окно).
+    /// Ошибки честные и уже записаны в daemon.log.
+    pub fn start(&self) -> Result<DaemonInfo, String> {
+        if self.starting.swap(true, Ordering::SeqCst) {
+            return Err("демон уже поднимается — повторите позже".to_string());
+        }
+        let result = self.start_inner();
+        self.starting.store(false, Ordering::SeqCst);
+        result
+    }
+
+    fn start_inner(&self) -> Result<DaemonInfo, String> {
+        // Идемпотентность: если демон уже поднят — возвращаем текущее состояние.
+        if let Some(i) = self.info() {
+            return Ok(i);
+        }
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        // BUNDLE (Этап 4): приоритет — встроенный harness внутри resource_dir (CI кладёт
+        // туда harness/ и node.exe); фолбэк — dev-путь (RUI_WORKSPACE / подъём от exe_dir).
+        let mut bundled: Option<PathBuf> = None;
+        if let Some(rd) = &self.resource_dir {
+            for rel in ["resources/harness", "harness", "resources/harness/harness"] {
+                let cand = rd.join(rel);
+                if cand.join("src").join("daemon.js").exists() {
+                    bundled = Some(cand);
+                    break;
+                }
+            }
+        }
+        let ws = match resolve_workspace(
+            std::env::var("RUI_WORKSPACE").ok().as_deref(),
+            &exe_dir,
+            Some(Path::new(DAEMON_WORKSPACE_FALLBACK)),
+        ) {
+            Some(w) => w,
+            None => match &bundled {
+                // Чистый ПК: dev-харнеса нет — workspace = встроенный harness, пока
+                // пользователь не выберет папку проекта в UI (pick_folder → /api/workspace).
+                Some(b) => b.clone(),
+                None => {
+                    return Err(
+                        "daemon.js не найден: нет harness/src/daemon.js (проверены RUI_WORKSPACE, exe_dir и выше, фолбэк-путь, resource_dir)"
+                            .to_string(),
+                    );
+                }
+            },
+        };
+        let daemon_js = bundled
+            .as_ref()
+            .map(|b| b.join("src").join("daemon.js"))
+            .unwrap_or_else(|| ws.join("harness").join("src").join("daemon.js"));
+        // Встроенный node.exe приоритетнее harness.json/RUI_NODE/PATH.
+        let node_bin: PathBuf = bundled
+            .as_ref()
+            .and_then(|b| {
+                let n = b.join("node.exe");
+                if n.exists() {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| PathBuf::from(&self.node_bin));
+
+        let mut c = Command::new(&node_bin);
+        c.arg(&daemon_js);
+        c.arg("--port");
+        c.arg("0");
+        c.arg("--token");
+        c.arg(&self.token);
+        c.arg("--workspace");
+        c.arg(&ws);
+        c.current_dir(&ws);
+        c.stdin(Stdio::null());
+        c.stdout(Stdio::piped());
+        c.stderr(Stdio::piped());
+        // GUI-приложение: не показывать консольное окно дочернего процесса (Windows).
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = c.spawn().map_err(|e| {
+            format!(
+                "не удалось запустить демон ({} {}): {}",
+                node_bin.display(),
+                daemon_js.display(),
+                e
+            )
+        })?;
+
+        // Поток stdout: ищет строку READY (шлёт её в rx_ready), дальше дренирует
+        // вывод демона в журнал (с маскировкой) — pipe не переполняется.
+        let (tx_ready, rx_ready) = mpsc::channel::<(u16, u32)>();
+        let log_file = self.log_file.clone();
+        if let Some(stdout) = child.stdout.take() {
+            let tx = tx_ready.clone();
+            thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(stdout);
+                let mut line = String::new();
+                let mut ready_sent = false;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break, // EOF: демон завершился.
+                        Ok(_) => {
+                            let trimmed = line.trim_end();
+                            if !ready_sent {
+                                if let Some((port, pid)) = parse_ready_line(trimmed) {
+                                    ready_sent = true;
+                                    let _ = tx.send((port, pid));
+                                    append_masked_line(&log_file, &format!("[daemon] READY port={} pid={}", port, pid));
+                                    continue;
+                                }
+                            }
+                            append_masked_line(&log_file, trimmed);
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+        // Отпускаем исходный sender: поток держит свой клон. Когда поток
+        // завершится (EOF/ошибка), Receiver получит Disconnected — это позволяет
+        // сразу (а не через 15 с таймаута) понять, что демон умер до READY.
+        drop(tx_ready);
+        // Поток stderr: весь вывод — в журнал (с маскировкой).
+        if let Some(stderr) = child.stderr.take() {
+            let log_file = self.log_file.clone();
+            thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(stderr);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => append_masked_line(&log_file, &format!("[daemon stderr] {}", line.trim_end())),
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
+        // Ожидание READY с таймаутом: по истечении (или если stdout закрылся
+        // раньше) — убиваем процесс, сирот не оставляем.
+        let ready = {
+            let t0 = Instant::now();
+            loop {
+                match rx_ready.recv_timeout(Duration::from_millis(200)) {
+                    Ok(pp) => break pp,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if t0.elapsed() > DAEMON_READY_TIMEOUT {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            self.set_error(&format!(
+                                "демон не напечатал {} за {} с — процесс убит",
+                                DAEMON_READY_PREFIX,
+                                DAEMON_READY_TIMEOUT.as_secs()
+                            ));
+                            return Err("демон не ответил за 15 с (см. daemon.log)".to_string());
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        self.set_error("stdout демона закрылся до RUI_DAEMON_READY — процесс умер при старте");
+                        return Err("демон умер при старте (см. daemon.log)".to_string());
+                    }
+                }
+            }
+        };
+
+        let info = DaemonInfo {
+            port: ready.0,
+            token: self.token.clone(),
+            pid: ready.1,
+        };
+        *self.lock_info() = Some(info.clone());
+        *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        append_masked_line(
+            &self.log_file,
+            &format!(
+                "[daemon] started pid={} port={} node={} ws={}",
+                info.pid,
+                info.port,
+                self.node_bin,
+                ws.display()
+            ),
+        );
+        Ok(info)
+    }
+
+    /// Гарантированное завершение демона: kill по handle + wait, очистка state.
+    /// Идемпотентно (повторный вызов — no-op). Вызывается при RunEvent::Exit/
+    /// ExitRequested, при выходе из трея и в Drop.
+    pub fn shutdown(&self) {
+        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut c) = guard.take() {
+            let pid = c.id();
+            let _ = c.kill();
+            let _ = c.wait();
+            drop(guard);
+            *self.lock_info() = None;
+            append_masked_line(&self.log_file, &format!("[daemon] stopped pid={}", pid));
+        }
+    }
+}
+
+impl Drop for DaemonManager {
+    fn drop(&mut self) {
+        // Последняя линия защиты от сирот: если shutdown() не вызвали явно.
+        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut c) = guard.take() {
+            let _ = c.kill();
+            let _ = c.wait();
         }
     }
 }
@@ -763,60 +1087,6 @@ mod tests {
         std::env::remove_var("RUI_NODE");
     }
 
-    /// P3.5b: разрешение SEA-артефакта — приоритеты и фолбэк на путь node+cli.js.
-    #[test]
-    fn resolve_sidecar_exe_priority_and_fallback() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let root = tempdir("sea-resolve");
-        let exe_dir = root.join("exe");
-        fs::create_dir_all(&exe_dir).unwrap();
-        let h = fake_harness(&root); // root/harness (src/cli.js на месте)
-        let name = sea_artifact_name();
-        std::env::remove_var("RUI_SIDECAR_EXE");
-        // Нигде артефакта нет → None (sidecar работает по пути node+cli.js).
-        assert_eq!(resolve_sidecar_exe(None, &exe_dir, &h), None);
-        // Дефолт: <exe_dir>/<artifact>.
-        let exe_default = exe_dir.join(&name);
-        fs::write(&exe_default, b"fake").unwrap();
-        assert_eq!(resolve_sidecar_exe(None, &exe_dir, &h), Some(exe_default.clone()));
-        // Явный путь (harness.json sidecarExe) приоритетнее дефолта.
-        let explicit = root.join("my-sidecar.exe");
-        fs::write(&explicit, b"fake").unwrap();
-        assert_eq!(
-            resolve_sidecar_exe(Some(explicit.to_str().unwrap()), &exe_dir, &h),
-            Some(explicit.clone())
-        );
-        // env RUI_SIDECAR_EXE — когда явного нет; явный приоритетнее env.
-        let env_exe = root.join("env-sidecar.exe");
-        fs::write(&env_exe, b"fake").unwrap();
-        std::env::set_var("RUI_SIDECAR_EXE", env_exe.to_str().unwrap());
-        assert_eq!(resolve_sidecar_exe(None, &exe_dir, &h), Some(env_exe.clone()));
-        assert_eq!(
-            resolve_sidecar_exe(Some(explicit.to_str().unwrap()), &exe_dir, &h),
-            Some(explicit.clone())
-        );
-        std::env::remove_var("RUI_SIDECAR_EXE");
-        // Дефолт из каталога харнесса (в exe_dir артефакта нет).
-        fs::remove_file(&exe_default).unwrap();
-        let h_exe = h.join(&name);
-        fs::write(&h_exe, b"fake").unwrap();
-        assert_eq!(resolve_sidecar_exe(None, &exe_dir, &h), Some(h_exe.clone()));
-        // Явный путь на несуществующий файл → следующий кандидат; ничего нет → None.
-        fs::remove_file(&h_exe).unwrap();
-        assert_eq!(resolve_sidecar_exe(Some("/nonexistent/x.exe"), &exe_dir, &h), None);
-    }
-
-    /// P3.5b: имя артефакта соответствует платформенному соглашению build-sea.mjs.
-    #[test]
-    fn sea_artifact_name_platform_shape() {
-        let name = sea_artifact_name();
-        assert!(name.starts_with("rui-harness-"), "префикс имени: {}", name);
-        assert!(name.contains("x64") || name.contains("aarch64"), "архитектура в имени: {}", name);
-        if std::env::consts::OS == "windows" {
-            assert!(name.ends_with(".exe"), "exe-расширение на windows: {}", name);
-        }
-    }
-
     #[test]
     fn mask_log_line_hides_secrets() {
         let line = "key=sk-abc123456789012345 token Bearer abcdefghijklmnop ghp_abcdefghijklmnopqrstuvwxyz api_key=supersecret123 hex=0123456789abcdef0123456789abcdef end";
@@ -851,14 +1121,12 @@ mod tests {
             node_bin: "node".to_string(),
             config_path: h.join("config.json"),
             log_file: d.join("sidecar.log"),
-            sidecar_exe: None,
         };
         let m = SidecarManager::with_config(d.clone(), cfg);
         let st = m.status();
         assert_eq!(st.state, "stopped");
         assert_eq!(st.harness_dir, Some(h.display().to_string()));
         assert_eq!(st.node_bin.as_deref(), Some("node"));
-        assert_eq!(st.artifact.as_deref(), Some("node"), "без SEA-артефакта тип = node");
     }
 
     #[test]
@@ -892,7 +1160,6 @@ mod tests {
             node_bin: node_bin.clone(),
             config_path: h.join("config.json"),
             log_file: d.join("sidecar.log"),
-            sidecar_exe: None,
         };
         let m = SidecarManager::with_config(d.clone(), cfg);
         let st = m.start();
@@ -903,5 +1170,63 @@ mod tests {
         assert_eq!(st.state, "stopped");
         // Журнал создан и не пуст.
         assert!(d.join("sidecar.log").is_file(), "журнал sidecar'а создан");
+    }
+
+    // ----- P4.5: демон -----
+
+    #[test]
+    fn parse_ready_line_variants() {
+        // Валидная строка контракта.
+        assert_eq!(
+            parse_ready_line(r#"RUI_DAEMON_READY {"port":49213,"pid":12345}"#),
+            Some((49213, 12345))
+        );
+        // Пробелы/перевод строки вокруг — ок.
+        assert_eq!(
+            parse_ready_line("  RUI_DAEMON_READY {\"port\":1,\"pid\":2}\n"),
+            Some((1, 2))
+        );
+        // Нет префикса / не JSON / нет полей — None.
+        assert_eq!(parse_ready_line(r#"{"port":1,"pid":2}"#), None);
+        assert_eq!(parse_ready_line("RUI_DAEMON_READY not-json"), None);
+        assert_eq!(parse_ready_line(r#"RUI_DAEMON_READY {"port":1}"#), None);
+        assert_eq!(parse_ready_line(""), None);
+    }
+
+    #[test]
+    fn generate_token_64_hex_chars() {
+        let t = generate_token();
+        assert_eq!(t.len(), 64, "32 байта = 64 hex-символа");
+        assert!(t.chars().all(|c| c.is_ascii_hexdigit()), "только hex: {}", t);
+        // Два вызова — разные токены (практически гарантировано).
+        assert_ne!(t, generate_token());
+    }
+
+    #[test]
+    fn resolve_workspace_walk_up_and_explicit() {
+        let root = tempdir("ws");
+        // Дерево: root/harness/src/daemon.js, exe_dir глубоко внутри.
+        let daemon_js = root.join("harness").join("src").join("daemon.js");
+        fs::create_dir_all(daemon_js.parent().unwrap()).unwrap();
+        fs::write(&daemon_js, "// fake daemon\n").unwrap();
+        let exe_dir = root.join("repos").join("Rui-Desktop").join("src-tauri").join("target").join("debug");
+        fs::create_dir_all(&exe_dir).unwrap();
+        // Обход от exe_dir находит корень (daemon.js на уровне root).
+        assert_eq!(resolve_workspace(None, &exe_dir, None), Some(root.clone()));
+        // Явный путь приоритетнее.
+        assert_eq!(
+            resolve_workspace(Some(root.to_str().unwrap()), &exe_dir, None),
+            Some(root.clone())
+        );
+        // Ничего не найдено и фолбэка нет — None.
+        let empty = tempdir("ws-none");
+        let empty_exe = empty.join("exe");
+        fs::create_dir_all(&empty_exe).unwrap();
+        assert_eq!(resolve_workspace(None, &empty_exe, None), None);
+        // Фолбэк срабатывает, когда обход ничего не нашёл.
+        assert_eq!(
+            resolve_workspace(None, &empty_exe, Some(&root)),
+            Some(root.clone())
+        );
     }
 }

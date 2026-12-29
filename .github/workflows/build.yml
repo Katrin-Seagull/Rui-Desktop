@@ -48,6 +48,22 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
 
+      # BUNDLE (Этап 4): автономный .exe не должен зависеть от установленного Node —
+      # CI скачивает официальный портативный node и кладёт его в resources/harness/,
+      # откуда sidecar.rs берёт его приоритетно (вместе со встроенным harness/).
+      - name: Fetch portable Node for embedded harness (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ver = 'v22.14.0'
+          $zip = Join-Path $env:RUNNER_TEMP 'node.zip'
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/$ver/node-$ver-win-x64.zip" -OutFile $zip -UseBasicParsing
+          Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'node-extract')
+          $nodeExe = Join-Path $env:RUNNER_TEMP "node-extract\node-$ver-win-x64\node.exe"
+          if (-not (Test-Path $nodeExe)) { throw "node.exe не найден в архиве $ver" }
+          Copy-Item $nodeExe 'src-tauri/resources/harness/node.exe'
+          Write-Host "embedded node.exe: $((Get-Item 'src-tauri/resources/harness/node.exe').Length) bytes"
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
@@ -161,6 +177,21 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+
+      # BUNDLE (Этап 4): тот же портативный node в resources/harness/ — updater-сборка
+      # должна давать идентичный автономный бандл, что и обычная.
+      - name: Fetch portable Node for embedded harness (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ver = 'v22.14.0'
+          $zip = Join-Path $env:RUNNER_TEMP 'node.zip'
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/$ver/node-$ver-win-x64.zip" -OutFile $zip -UseBasicParsing
+          Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'node-extract')
+          $nodeExe = Join-Path $env:RUNNER_TEMP "node-extract\node-$ver-win-x64\node.exe"
+          if (-not (Test-Path $nodeExe)) { throw "node.exe не найден в архиве $ver" }
+          Copy-Item $nodeExe 'src-tauri/resources/harness/node.exe'
+          Write-Host "embedded node.exe: $((Get-Item 'src-tauri/resources/harness/node.exe').Length) bytes"
 
       # createUpdaterArtifacts не включаем в tauri.conf.json насовсем: обычные
       # сборки main идут без приватного ключа и не должны от этого падать.

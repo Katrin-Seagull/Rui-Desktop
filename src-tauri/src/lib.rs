@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Listener, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 // P3.5: sidecar харнесса rui-harness (панель «Руки»). Модуль не зависит от
@@ -774,21 +774,6 @@ fn list_runs(state: State<'_, Arc<AppState>>) -> Vec<RunReport> {
     state.runs.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
-// P4.1: camelCase-алиасы для remote-origin UI. Tauri v2 проверяет команды с
-// удалённого origin по ACL, а идентификаторы permission не могут содержать '_'.
-// Тонкие обёртки дают те же данные под валидными camelCase-именами команд.
-#[allow(non_snake_case)]
-#[tauri::command]
-fn listScenarios(state: State<'_, Arc<AppState>>) -> Vec<Scenario> {
-    list_scenarios(state)
-}
-
-#[allow(non_snake_case)]
-#[tauri::command]
-fn listRuns(state: State<'_, Arc<AppState>>) -> Vec<RunReport> {
-    list_runs(state)
-}
-
 #[tauri::command]
 fn set_quiet_mode(state: State<'_, Arc<AppState>>, enabled: bool) {
     state.quiet_mode.store(enabled, Ordering::SeqCst);
@@ -1048,6 +1033,57 @@ fn open_hands(app: tauri::AppHandle) -> Result<(), String> {
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
+}
+
+// ===== P4.5: демон харнесса (RUI_DAEMON_READY) и выбор папки =====
+//
+// Демон поднимается в setup (spawn_blocking, окно не блокируется): node
+// daemon.js --port 0 --token <32-byte-hex> --workspace <dir>; после строки
+// RUI_DAEMON_READY {"port":..,"pid":..} соединение доступно фронтенду через
+// get_daemon_info. Завершение гарантировано: RunEvent::Exit/ExitRequested,
+// выход из трея и Drop DaemonManager'а (kill + wait, сироты не остаются).
+// Подробности — в шапке секции DaemonManager в src/sidecar.rs.
+
+/// Соединение с демоном для фронтенда: { url, token }. Если демон ещё не
+/// поднялся (или не найден daemon.js) — честная ошибка с последней причиной.
+#[tauri::command]
+fn get_daemon_info(daemon: State<'_, Arc<sidecar::DaemonManager>>) -> Result<serde_json::Value, String> {
+    match daemon.info() {
+        Some(i) => Ok(serde_json::json!({
+            "url": format!("http://127.0.0.1:{}", i.port),
+            "token": i.token,
+        })),
+        None => {
+            let base = "Демон ещё не поднялся — повторите через несколько секунд".to_string();
+            match daemon.last_error() {
+                Some(e) => Err(format!("{} (причина: {})", base, e)),
+                None => Err(base),
+            }
+        }
+    }
+}
+
+/// Нативный диалог выбора папки (tauri-plugin-dialog, Rust API dialog()).
+/// Возвращает путь к выбранной папке или None (пользователь отменил).
+/// Диалог модальный: ожидание выбора — в блокирующей задаче (async-runtime
+/// не блокируется).
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Rust API плагина: dialog().file().pick_folder(cb); cb получает Option<FilePath>
+    // (FilePath::Path(PathBuf) — выбранный каталог; Url — не наш случай, отбрасываем).
+    app.dialog().file().pick_folder(move |result| {
+        let path = match result {
+            Some(tauri_plugin_dialog::FilePath::Path(p)) => Some(p),
+            _ => None,
+        };
+        let _ = tx.send(path);
+    });
+    let chosen = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| format!("Ошибка диалога выбора папки: {}", e))?;
+    Ok(chosen.map(|p| p.display().to_string()))
 }
 
 // ===== P4: встроенный апдейтер (tauri-plugin-updater) =====
@@ -1373,15 +1409,15 @@ async fn update_install(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // P4.5: нативные диалоги (выбор папки — команда pick_folder).
+        .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(PendingUpdate::default()))
         .invoke_handler(tauri::generate_handler![
             get_system_info,
             list_scenarios,
-            listScenarios,
             save_scenario,
             delete_scenario,
             list_runs,
-            listRuns,
             set_quiet_mode,
             stop_current_run,
             run_scenario_now,
@@ -1397,6 +1433,8 @@ pub fn run() {
             harness_reindex,
             harness_memory_list,
             open_hands,
+            get_daemon_info,
+            pick_folder,
             update_check_status,
             update_check,
             update_download,
@@ -1404,7 +1442,7 @@ pub fn run() {
         ])
         .setup(|app| {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let app_state = AppState::load(data_dir);
+            let app_state = AppState::load(data_dir.clone());
             app.manage(app_state.clone());
             // P3.5: sidecar харнесса поднимается в фоне (хелсчек через `status`),
             // не блокируя запуск приложения. Если харнесс не найден/не отвечает —
@@ -1413,6 +1451,19 @@ pub fn run() {
             start_scheduler(app_state);
             tauri::async_runtime::spawn_blocking(move || {
                 let _ = sidecar_bg.sidecar.start();
+            });
+
+            // P4.5: демон харнесса — тоже в фоне (ожидание RUI_DAEMON_READY ≤15 с),
+            // окно не блокируется. Соединение {port, token, pid} доступно фронтенду
+            // через get_daemon_info сразу после READY; ошибки запуска честные
+            // (daemon.log + текст в get_daemon_info).
+            // BUNDLE (Этап 4): resource_dir нужен DaemonManager'у для поиска встроенного
+            // harness/ и node.exe; в dev-сборке resource_dir может отсутствовать — ok().
+            let resource_dir = app.path().resource_dir().ok();
+            let daemon = sidecar::DaemonManager::new(data_dir, resource_dir);
+            app.manage(daemon.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = daemon.start();
             });
 
             // P4: автопроверка обновлений при старте (паттерн DSH): через 5 секунд
@@ -1426,59 +1477,6 @@ pub fn run() {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     let (res, _) = run_update_check(&handle).await;
                     let _ = handle.emit("updater://startup-check", &res);
-                });
-            }
-
-            // P4-fix ACL: событийный мост для updater-команд с удалённого origin.
-            // Tauri v2 не разрешает кастомные команды (snake_case) через capability
-            // для remote-origin (валидатор идентификаторов запрещает подчёркивания),
-            // поэтому check/download/install/status из удалённого UI идут через
-            // события: "rui-updater-cmd" {id, cmd} -> "rui-updater-result" {id, result}.
-            {
-                let handle = app.handle().clone();
-                app.listen("rui-updater-cmd", move |msg| {
-                    let payload: serde_json::Value =
-                        serde_json::from_str(msg.payload()).unwrap_or_default();
-                    let cmd = payload
-                        .get("cmd")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let id = payload.get("id").cloned().unwrap_or(serde_json::Value::Null);
-                    let h = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let result = match cmd.as_str() {
-                            "check" => {
-                                let (res, _) = run_update_check(&h).await;
-                                serde_json::to_value(res).unwrap_or_else(|_| {
-                                    serde_json::json!({"ok": false, "error": "результат проверки не сериализуется"})
-                                })
-                            }
-                            "status" => serde_json::to_value(update_check_status(h.clone()))
-                                .unwrap_or_else(|_| {
-                                    serde_json::json!({"ok": false, "error": "статус не сериализуется"})
-                                }),
-                            "download" => {
-                                let st = h.state::<Mutex<PendingUpdate>>();
-                                match update_download(h.clone(), st).await {
-                                    Ok(v) => v,
-                                    Err(e) => serde_json::json!({"ok": false, "error": e}),
-                                }
-                            }
-                            "install" => {
-                                let st = h.state::<Mutex<PendingUpdate>>();
-                                match update_install(h.clone(), st).await {
-                                    Ok(v) => v,
-                                    Err(e) => serde_json::json!({"ok": false, "error": e}),
-                                }
-                            }
-                            other => serde_json::json!({"ok": false, "error": format!("неизвестная команда: {}", other)}),
-                        };
-                        let _ = h.emit(
-                            "rui-updater-result",
-                            serde_json::json!({"id": id, "result": result}),
-                        );
-                    });
                 });
             }
 
@@ -1510,6 +1508,12 @@ pub fn run() {
                         // прерывается честно (stop_flag → kill → state=stopped).
                         if let Some(st) = app.try_state::<Arc<AppState>>() {
                             st.sidecar.stop();
+                        }
+                        // P4.5: гарантированно завершить демон (kill по handle +
+                        // wait) — сирот не оставляем. Идемпотентно: RunEvent::Exit
+                        // дёрнет shutdown ещё раз, второй вызов — no-op.
+                        if let Some(d) = app.try_state::<Arc<sidecar::DaemonManager>>() {
+                            d.shutdown();
                         }
                         app.exit(0)
                     }
@@ -1543,6 +1547,16 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Rui Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building Rui Desktop")
+        .run(|app_handle, event| {
+            // P4.5: гарантированное завершение демона при выходе приложения
+            // (RunEvent::Exit / ExitRequested): kill дочернего процесса + drop.
+            // Выход из трея («Выход») вызывает shutdown явно до app.exit(0).
+            if let tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } = event {
+                if let Some(d) = app_handle.try_state::<Arc<sidecar::DaemonManager>>() {
+                    d.shutdown();
+                }
+            }
+        });
 }

@@ -1,6 +1,6 @@
 [package]
 name = "rui-desktop"
-version = "0.5.4"
+version = "0.5.0"
 description = "Rui AI Desktop & Agent Harness"
 authors = ["Rui Project"]
 edition = "2021"
@@ -27,3 +27,9 @@ regex = "1"
 # (метаданные crates.io); страница доки Tauri для последней версии плагина
 # указывает 1.94 — CI ставит stable, так что оба требования покрыты.
 tauri-plugin-updater = "2"
+# P4.5: демон — генерация 32-байтного hex-токена. rand уже присутствует в графе
+# зависимостей (через tauri, Cargo.lock: 0.10.5) — добавляем ту же мажорную
+# версию, без тянущейся за собой новой версии крийта (минимально инвазивно).
+rand = "0.10"
+# P4.5: нативный диалог выбора папки (команда pick_folder, Rust API dialog()).
+tauri-plugin-dialog = "2"

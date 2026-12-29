@@ -1,0 +1,12 @@
+{
+  "name": "rui-harness",
+  "version": "0.3.0",
+  "description": "Наш харнес: white-room агентный харнесс с токен-экономикой (Rui ecosystem)",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "rui-harness": "src/cli.js" },
+  "scripts": {
+    "start": "node src/cli.js",
+    "test": "node test/smoke.mjs && node test/compact.mjs && node test/gate.mjs && node test/hub.mjs && node test/mcp.mjs && node test/tools.mjs && node test/index.mjs && node test/p34.mjs && node test/p35.mjs && node test/voice.mjs"
+  }
+}
