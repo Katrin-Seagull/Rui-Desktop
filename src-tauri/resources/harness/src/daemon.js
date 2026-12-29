@@ -286,6 +286,8 @@ class Daemon {
     this.mcpServers = [];
     this.mcpTools = [];
     this.mcpErrors = [];
+    this.mcpStarting = false;       // bootfix: MCP стартует в фоне ПОСЛЕ READY
+    this.mcpReady = null;           // bootfix: промис фонового старта MCP (waitMcp)
     this._indexCache = null;        // {t, v} — кэш index_status
     this._shuttingDown = false;
   }
@@ -419,6 +421,25 @@ class Daemon {
     }
   }
 
+  /**
+   * bootfix: фоновый старт MCP ПОСЛЕ бинда HTTP-сервера и строки RUI_DAEMON_READY.
+   * Демон отвечает на запросы за <1–2 с; пока MCP поднимаются, /api/status отдаёт
+   * 'starting' для ещё не поднявшихся серверов, а chat/send ждёт этот промис
+   * (connectMcp сам fail-soft и не бросает — ожидание безопасно).
+   */
+  startMcpBackground() {
+    if (this.mcpReady) return this.mcpReady;
+    this.mcpStarting = true;
+    this.mcpReady = this.connectMcp().finally(() => { this.mcpStarting = false; });
+    return this.mcpReady;
+  }
+
+  /** bootfix: дождаться фонового старта MCP (chat/send перед запуском хода). */
+  async waitMcp() {
+    if (!this.mcpReady) return;
+    try { await this.mcpReady; } catch { /* fail-open: демон работает без MCP */ }
+  }
+
   // ---------- HTTP ----------
 
   createServer() {
@@ -484,6 +505,15 @@ class Daemon {
     for (const s of this.mcpServers) {
       // ok — готов; error — упал/ошибка handshake; down — выключен/пропущен/ещё не подключён.
       mcp[s.name] = s.status === 'ready' ? 'ok' : (s.status === 'error' || s.status === 'dead') ? 'error' : 'down';
+    }
+    // bootfix: пока MCP стартуют в фоне — 'starting' для серверов ещё не в списке.
+    if (this.mcpStarting) {
+      // cfg.mcpServers — МАССИВ {name, command, ...}; enabled=false не спавнятся.
+      for (const entry of (this.cfg && this.cfg.mcpServers) || []) {
+        const name = entry && entry.name;
+        if (!name || entry.enabled === false) continue;
+        if (!(name in mcp)) mcp[name] = 'starting';
+      }
     }
     return {
       version: pkgVersion(),
@@ -650,6 +680,9 @@ class Daemon {
   }
 
   async chatSend(req, res) {
+    // bootfix: если MCP ещё стартуют в фоне — дождаться их (fail-open внутри waitMcp),
+    // чтобы ход не запускался без тулзов, которые уже должны быть доступны.
+    await this.waitMcp();
     const body = await readJsonBody(req);
     const text = body.text;
     if (typeof text !== 'string' || !text.trim()) return this.json(res, 400, { error: 'text обязателен (непустая строка)' });
@@ -1091,16 +1124,14 @@ async function main() {
   const daemon = new Daemon(opts);
   daemon.init(cfg);
 
-  // MCP поднимаем ДО бинда: к моменту RUI_DAEMON_READY статусы /api/status честные.
-  // Fail-open: ошибка одного сервера не блокирует старт (connectMcpServers fail-soft),
-  // ошибка подсистемы целиком — демон работает без MCP-тулзов.
-  await daemon.connectMcp();
-
   const server = daemon.createServer();
   server.listen(opts.port, '127.0.0.1', () => {
     const port = server.address().port;
     // РОВНО ОДНА строка в stdout — машиночитаемый контракт для лаунчера панели.
     process.stdout.write(`RUI_DAEMON_READY ${JSON.stringify({ port, pid: process.pid })}\n`);
+    // bootfix: MCP поднимаем в фоне ПОСЛЕ READY — демон отвечает сразу; /api/status
+    // показывает 'starting' до готовности серверов, chat/send ждёт промис.
+    daemon.startMcpBackground();
   });
   server.on('error', (e) => {
     console.error(`✗ HTTP-сервер не поднялся: ${e.message}`);

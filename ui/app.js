@@ -209,22 +209,15 @@ function showApp() {
 }
 
 async function boot() {
-  // Rui Desktop (Этап 4 SA3): local-mode — если найден локальный демон (Tauri invoke
-  // 'get_daemon_info' либо ?daemon=&token=), экран авторизации пропускается и
-  // приложение инициализируется против API демона (секция LOCAL MODE внизу файла).
-  if (await initLocalMode()) {
-    showApp();
-    initLocalDaemon(); // асинхронно: UI не блокируется до первого /api/status
-    return;
-  }
-  // Rui Desktop (Этап 4): мы в Tauri-окне, но демон не ответил (invoke не сработал
-  // и ?daemon= нет) — честная ошибка на экране вместо hub-экрана авторизации.
+  // Rui Desktop (bootfix): устойчивый handshake. В Tauri-окне сразу showApp() и
+  // connectLocalDaemon(): спокойный статус «Подключаю локальное ядро…», polling
+  // detectDaemon() каждые 500 мс до 20 с + событие daemon://ready; при успехе —
+  // initLocalDaemon(), при отказе — экран с реальной причиной и кнопкой «Повторить».
   if (window.__TAURI__ && window.__TAURI__.core) {
     showApp();
-    $("#messages").innerHTML = '<div class="empty">Локальный демон недоступен: get_daemon_info не вернул URL.<br>Проверь автозапуск демона и перезапусти окно.</div>';
-    $("#who").textContent = "демон: ошибка";
-    setStatus("local-mode: демон не найден");
-    return;
+    const ok = await connectLocalDaemon();
+    if (ok) initLocalDaemon(); // асинхронно: UI не блокируется до первого /api/status
+    return; // при отказе connectLocalDaemon уже показал экран с причиной и «Повторить»
   }
   if (!state.token) { showAuth(); return; }
   try {
@@ -2704,16 +2697,24 @@ const LOCAL = {
   curAsst: null,     // текущий стримящийся ответ: { el, body, acc }
   settings: null,    // Этап 5: кеш GET /api/settings {providers, activeProvider, activeModel, hubUrl}
   noKeyShown: false, // Этап 5: карточка «Модель не настроена» — один раз за сессию до успеха
+  mcpRechecks: 0,    // bootfix: тихие перепроверки /api/status, пока MCP в 'starting' (≤3)
 };
 
 /* Определение демона: Tauri → invoke('get_daemon_info'); иначе ?daemon=&token=.
- * Возвращает { url, token } или null (хаб-режим / ошибка показывается в boot). */
+ * bootfix: get_daemon_info всегда возвращает {ready, starting, error, url, token, pid}:
+ * - {url, token} — демон готов;
+ * - {starting: true} — ещё стартует (продолжаем polling);
+ * - {fatal: текст} — реально упал (показываем причину + «Повторить»);
+ * - null — нет Tauri и нет ?daemon= (хаб-режим). */
 async function detectDaemon() {
   try {
     const tauri = window.__TAURI__;
     if (tauri && tauri.core && typeof tauri.core.invoke === "function") {
       const info = await tauri.core.invoke("get_daemon_info");
-      if (info && info.url) return { url: String(info.url).replace(/\/+$/, ""), token: String(info.token || "") };
+      if (info && info.ready && info.url) return { url: String(info.url).replace(/\/+$/, ""), token: String(info.token || "") };
+      if (info && info.starting) return { starting: true };
+      if (info && info.error) return { fatal: String(info.error) };
+      if (info && info.ready === false) return { fatal: "демон не поднимался (см. daemon.log)" };
     }
   } catch (e) { /* нет Tauri / команды нет — фолбэк на параметры */ }
   try {
@@ -2724,14 +2725,74 @@ async function detectDaemon() {
   return null;
 }
 
-/* Вызывается из boot(): помечает local-mode, если демон найден. */
-async function initLocalMode() {
-  const info = await detectDaemon();
-  if (!info) return false;
-  LOCAL.active = true;
-  LOCAL.url = info.url;
-  LOCAL.token = info.token;
-  return true;
+/* bootfix: устойчивый handshake с демоном. Polling detectDaemon() каждые 500 мс
+ * до 20 с + подписка на daemon://ready (если window.__TAURI__.event доступен):
+ * событие будит цикл раньше шага polling'а. Во время ожидания — спокойный статус
+ * «Подключаю локальное ядро…». При успехе LOCAL заполнен и возвращено true; при
+ * отказе (фатальная ошибка или 20 с тишины) — экран с реальной причиной и кнопкой
+ * «Повторить» (перезапуск connectLocalDaemon без перезагрузки окна). */
+async function connectLocalDaemon() {
+  const DEADLINE_MS = 20000;
+  const t0 = Date.now();
+  let eventWake = false;
+  try {
+    const ev = window.__TAURI__ && window.__TAURI__.event;
+    if (ev && typeof ev.listen === "function") {
+      ev.listen("daemon://ready", () => { eventWake = true; }).catch(() => { /* нет подписки — polling */ });
+    }
+  } catch (e) { /* событий нет — только polling */ }
+  setBootStatus("Подключаю локальное ядро…");
+  for (;;) {
+    const r = await detectDaemon();
+    if (r && r.url) {
+      LOCAL.active = true;
+      LOCAL.url = r.url;
+      LOCAL.token = r.token;
+      return true;
+    }
+    if (r && r.fatal) { showDaemonFatal(r.fatal); return false; }
+    if (Date.now() - t0 > DEADLINE_MS) {
+      showDaemonFatal("локальный демон не ответил за 20 секунд — проверь daemon.log в папке данных приложения");
+      return false;
+    }
+    // Ждём 500 мс, но по событию daemon://ready просыпаемся раньше.
+    const wake = eventWake;
+    eventWake = false;
+    await new Promise((res) => setTimeout(res, wake ? 50 : 500));
+  }
+}
+
+/* bootfix: спокойный статус ожидания в ленте (вместо «демон: ошибка»). */
+function setBootStatus(text) {
+  const m = $("#messages");
+  if (m) m.innerHTML = '<div class="empty">' + text + "</div>";
+  setStatus(text);
+}
+
+/* bootfix: честный экран отказа: реальная причина + кнопка «Повторить»
+ * (перезапускает handshake без перезагрузки окна). */
+function showDaemonFatal(reason) {
+  const m = $("#messages");
+  if (m) m.innerHTML = "";
+  const box = document.createElement("div");
+  box.className = "empty";
+  const p = document.createElement("div");
+  p.textContent = "Локальный демон недоступен: " + reason;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "Повторить";
+  btn.addEventListener("click", async () => {
+    box.remove();
+    const ok = await connectLocalDaemon();
+    if (ok) initLocalDaemon();
+  });
+  box.appendChild(p);
+  box.appendChild(document.createElement("br"));
+  box.appendChild(btn);
+  if (m) m.appendChild(box);
+  const who = $("#who");
+  if (who) who.textContent = "демон: ошибка";
+  setStatus("local-mode: демон не найден");
 }
 
 /* fetch-обёртка: базовый URL демона + Bearer-токен. Ответ JSON — парсим,
@@ -2825,6 +2886,13 @@ async function refreshDaemonStatus() {
       pn.title = LOCAL.workspace || "";
     }
     renderProjectStatus(s);
+    // bootfix: пока MCP в 'starting' — тихие перепроверки /api/status (≤3, раз в 2 с),
+    // чтобы зелёные точки в сайдбаре обновились сами после готовности MCP.
+    const mcpSt = s.mcp || {};
+    if (Object.keys(mcpSt).some((k) => mcpSt[k] === "starting") && (LOCAL.mcpRechecks || 0) < 3) {
+      LOCAL.mcpRechecks = (LOCAL.mcpRechecks || 0) + 1;
+      setTimeout(refreshDaemonStatus, 2000);
+    }
     const who = $("#who");
     if (who) who.textContent = "демон v" + (s.version || "?") + (s.mode ? " · " + s.mode : "");
   } catch (e) {

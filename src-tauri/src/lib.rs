@@ -1044,23 +1044,12 @@ fn open_hands(app: tauri::AppHandle) -> Result<(), String> {
 // выход из трея и Drop DaemonManager'а (kill + wait, сироты не остаются).
 // Подробности — в шапке секции DaemonManager в src/sidecar.rs.
 
-/// Соединение с демоном для фронтенда: { url, token }. Если демон ещё не
-/// поднялся (или не найден daemon.js) — честная ошибка с последней причиной.
+/// bootfix: статус демона для фронтенда — ВСЕГДА объект {ready, starting, error,
+/// url, token, pid} (без Err на старте): UI отличает «ещё запускается» от «упал»
+/// и показывает спокойный статус вместо «демон: ошибка».
 #[tauri::command]
-fn get_daemon_info(daemon: State<'_, Arc<sidecar::DaemonManager>>) -> Result<serde_json::Value, String> {
-    match daemon.info() {
-        Some(i) => Ok(serde_json::json!({
-            "url": format!("http://127.0.0.1:{}", i.port),
-            "token": i.token,
-        })),
-        None => {
-            let base = "Демон ещё не поднялся — повторите через несколько секунд".to_string();
-            match daemon.last_error() {
-                Some(e) => Err(format!("{} (причина: {})", base, e)),
-                None => Err(base),
-            }
-        }
-    }
+fn get_daemon_info(daemon: State<'_, Arc<sidecar::DaemonManager>>) -> serde_json::Value {
+    daemon.status_json()
 }
 
 /// Нативный диалог выбора папки (tauri-plugin-dialog, Rust API dialog()).
@@ -1461,6 +1450,8 @@ pub fn run() {
             // harness/ и node.exe; в dev-сборке resource_dir может отсутствовать — ok().
             let resource_dir = app.path().resource_dir().ok();
             let daemon = sidecar::DaemonManager::new(data_dir, resource_dir);
+            // bootfix: хендл приложения — emit daemon://ready при READY (sidecar.rs).
+            daemon.attach_app(app.handle().clone());
             app.manage(daemon.clone());
             tauri::async_runtime::spawn_blocking(move || {
                 let _ = daemon.start();

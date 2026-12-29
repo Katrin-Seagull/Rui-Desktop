@@ -758,6 +758,9 @@ pub struct DaemonManager {
     child: Mutex<Option<Child>>,
     last_error: Mutex<Option<String>>,
     starting: AtomicBool,
+    /// bootfix: хендл приложения для эмита события daemon://ready при READY
+    /// (attach_app вызывается из setup в lib.rs). None — события нет, только polling.
+    app_handle: Mutex<Option<tauri::AppHandle>>,
 }
 
 impl DaemonManager {
@@ -782,6 +785,7 @@ impl DaemonManager {
             child: Mutex::new(None),
             last_error: Mutex::new(None),
             starting: AtomicBool::new(false),
+            app_handle: Mutex::new(None),
         })
     }
 
@@ -802,6 +806,28 @@ impl DaemonManager {
     /// Последняя ошибка запуска (для честного текста в UI).
     pub fn last_error(&self) -> Option<String> {
         self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// bootfix: прикрепить хендл приложения (emit daemon://ready при READY).
+    pub fn attach_app(&self, app: tauri::AppHandle) {
+        *self.app_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+    }
+
+    /// bootfix: статус для UI — {ready, starting, error, url, token, pid}.
+    /// Отличает «ещё запускается» (starting=true) от «реально упал» (error есть,
+    /// starting=false) от «ещё не поднимали» (оба false, error нет).
+    pub fn status_json(&self) -> serde_json::Value {
+        let info = self.info();
+        let error = self.last_error();
+        let starting = info.is_none() && self.starting.load(Ordering::SeqCst);
+        serde_json::json!({
+            "ready": info.is_some(),
+            "starting": starting,
+            "error": error,
+            "url": info.as_ref().map(|i| format!("http://127.0.0.1:{}", i.port)),
+            "token": info.as_ref().map(|i| i.token.clone()),
+            "pid": info.as_ref().map(|i| i.pid),
+        })
     }
 
     /// Блокирующий запуск демона: spawn → ожидание RUI_DAEMON_READY (≤15 с) →
@@ -994,6 +1020,19 @@ impl DaemonManager {
         *self.lock_info() = Some(info.clone());
         *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // bootfix: событие для UI — connectLocalDaemon переподключается сразу по READY,
+        // не дожидаясь следующего шага polling'а.
+        if let Some(app) = self.app_handle.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            use tauri::Emitter;
+            let _ = app.emit(
+                "daemon://ready",
+                serde_json::json!({
+                    "url": format!("http://127.0.0.1:{}", info.port),
+                    "token": info.token,
+                    "pid": info.pid,
+                }),
+            );
+        }
         append_masked_line(
             &self.log_file,
             &format!(
